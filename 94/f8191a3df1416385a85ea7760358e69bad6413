@@ -1,0 +1,19 @@
+tests/integration/test_check_cli.cpp
+  sess_010754fb649a 149-151,160-162
+---
+{
+  "schema": "ghost/1.0.0",
+  "commit": "94f8191a3df1416385a85ea7760358e69bad6413",
+  "sessions": {
+    "sess_010754fb649a": {
+      "session_id": "sess_010754fb649a",
+      "agent": "codex",
+      "model": "codex",
+      "author": "farhankhan197 <farhankhan.code@gmail.com>",
+      "ts_start": 1798017363,
+      "ts_end": 1798017363,
+      "additions": 6,
+      "deletions": 6
+    }
+  }
+}

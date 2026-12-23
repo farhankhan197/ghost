@@ -1,0 +1,55 @@
+CMakeLists.txt
+  sess_0b50848c5181 2
+README.md
+  sess_de37f3fdeef8 160-185
+package.json
+  sess_491911eff05c 3
+tests/CMakeLists.txt
+  sess_86890f7ba7d3 52-53
+---
+{
+  "schema": "ghost/1.0.0",
+  "commit": "6b96bec6ea74cdef870740faec3ca39652dca193",
+  "sessions": {
+    "sess_0b50848c5181": {
+      "session_id": "sess_0b50848c5181",
+      "agent": "codex",
+      "model": "codex",
+      "author": "farhankhan197 <farhankhan.code@gmail.com>",
+      "ts_start": 1798016667,
+      "ts_end": 1798016667,
+      "additions": 1,
+      "deletions": 1
+    },
+    "sess_491911eff05c": {
+      "session_id": "sess_491911eff05c",
+      "agent": "codex",
+      "model": "codex",
+      "author": "farhankhan197 <farhankhan.code@gmail.com>",
+      "ts_start": 1798016667,
+      "ts_end": 1798016667,
+      "additions": 1,
+      "deletions": 1
+    },
+    "sess_86890f7ba7d3": {
+      "session_id": "sess_86890f7ba7d3",
+      "agent": "codex",
+      "model": "codex",
+      "author": "farhankhan197 <farhankhan.code@gmail.com>",
+      "ts_start": 1798016760,
+      "ts_end": 1798016760,
+      "additions": 2,
+      "deletions": 1
+    },
+    "sess_de37f3fdeef8": {
+      "session_id": "sess_de37f3fdeef8",
+      "agent": "codex",
+      "model": "codex",
+      "author": "farhankhan197 <farhankhan.code@gmail.com>",
+      "ts_start": 1798016481,
+      "ts_end": 1798016481,
+      "additions": 26,
+      "deletions": 0
+    }
+  }
+}

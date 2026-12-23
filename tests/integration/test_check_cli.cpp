@@ -146,9 +146,9 @@ TEST(CheckCli, ZeroThresholdBlocksCapturedAdditions) {
     repo.write("src/app.txt", "AI\n");
     repo.writeSession("1");
     runCapture("git add src/app.txt", repo.path);
-    int rc = 0;
-    auto out = runCapture("\"" + ghostBin() + "\" check --json", repo.path, &rc);
-    EXPECT_EQ(rc, 2) << out;
+    auto result = ghost::test::run(repo.path, ghostBin(), {"check", "--json"});
+    auto out = ghost::test::output(result);
+    EXPECT_EQ(result.exitCode, 2) << out;
     EXPECT_NE(out.find("\"would_pass\": false"), std::string::npos) << out;
 }
 
@@ -157,9 +157,9 @@ TEST(CheckCli, UnreadableDatabaseDoesNotProducePassingVerdict) {
     repo.write(".git/ghost/ghost.db", "invalid database contents");
     repo.write("src/app.txt", "one\n");
     runCapture("git add src/app.txt", repo.path);
-    int rc = 0;
-    auto out = runCapture("\"" + ghostBin() + "\" check --json", repo.path, &rc);
-    EXPECT_EQ(rc, 1) << out;
+    auto result = ghost::test::run(repo.path, ghostBin(), {"check", "--json"});
+    auto out = ghost::test::output(result);
+    EXPECT_EQ(result.exitCode, 1) << out;
     EXPECT_NE(out.find("Cannot read pending attribution"), std::string::npos) << out;
 }
 

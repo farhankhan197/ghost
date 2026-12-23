@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ghost VERSION 0.1.30 LANGUAGES CXX C)
+project(ghost VERSION 0.1.31 LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,6 +37,7 @@ add_library(ghost_core STATIC
   src/checkpoint/checkpoint_store.cpp
   src/checkpoint/hook_event.cpp
   src/checkpoint/runner.cpp
+  src/checkpoint/codex_watch.cpp
   src/checkpoint/snapshot.cpp
   src/checkpoint/session.cpp
   src/checkpoint/session_json.cpp
@@ -48,6 +49,7 @@ add_library(ghost_core STATIC
   src/hooks/installer.cpp
   src/hooks/agent_detector.cpp
   src/hooks/agent_hooks.cpp
+  src/hooks/hooks_json.cpp
   src/hooks/opencode_plugin.cpp
   src/audit/attribution_notes.cpp
   src/audit/attribution_resolver.cpp

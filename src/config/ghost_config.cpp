@@ -18,6 +18,20 @@ static std::string toLower(const std::string& str) {
     return util::Text::lower(str);
 }
 
+// YAML quotes are syntax, not content: `- ".git/"` and `- .git/` mean the
+// same pattern. Without stripping, quoted entries (the common style, used
+// by ghost's own ghost.yml) never match anything in IgnoreMatcher.
+static std::string stripSurroundingQuotes(const std::string& value) {
+    if (value.size() >= 2) {
+        char first = value.front();
+        char last = value.back();
+        if ((first == '"' && last == '"') || (first == '\'' && last == '\'')) {
+            return value.substr(1, value.size() - 2);
+        }
+    }
+    return value;
+}
+
 GhostConfig GhostConfigReader::defaults() {
     GhostConfig cfg;
     cfg.version = 1;
@@ -47,7 +61,7 @@ static GhostConfig parseConfigStream(std::istream& stream) {
 
         if (trimmed[0] == '-') {
             if (!lastListKey.empty()) {
-                std::string item = trim(trimmed.substr(1));
+                std::string item = stripSurroundingQuotes(trim(trimmed.substr(1)));
                 std::string lowerListKey = toLower(lastListKey);
                 if (lowerListKey == "owners") {
                     cfg.owners.push_back(item);
@@ -74,7 +88,7 @@ static GhostConfig parseConfigStream(std::istream& stream) {
         if (colon == std::string::npos) continue;
 
         std::string key = trim(trimmed.substr(0, colon));
-        std::string value = trim(trimmed.substr(colon + 1));
+        std::string value = stripSurroundingQuotes(trim(trimmed.substr(colon + 1)));
 
         if (lastListKey == "enforcement" && !value.empty() &&
             (line.find("  ") == 0 || line.find("\t") == 0)) {

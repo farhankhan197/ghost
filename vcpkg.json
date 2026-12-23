@@ -4,7 +4,11 @@
   "dependencies": [
     "nlohmann-json",
     "gtest",
-    "libgit2",
+    {
+      "name": "libgit2",
+      "default-features": false,
+      "features": ["ssl", "pcre2"]
+    },
     {
       "name": "sqlite3",
       "features": ["fts5"]

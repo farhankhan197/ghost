@@ -4,6 +4,7 @@
 #include "cli/audit_commands.hpp"
 #include "cli/basic_commands.hpp"
 #include "cli/checkpoint_commands.hpp"
+#include "checkpoint/codex_watch.hpp"
 #include "cli/commands.hpp"
 #include "cli/args.hpp"
 #include "cli/doctor_command.hpp"
@@ -139,6 +140,8 @@ int main(int argc, char* argv[]) {
         return ghost::cli::completion(argc, argv, g_verbose);
     } else if (command == "post-commit") {
         return ghost::cli::postCommit(argc, argv, g_verbose);
+    } else if (command == "watch-codex") {
+        return ghost::checkpoint::watchCodex(args.getValue("--thread"), args.hasFlag("--stop"));
     } else if (command == "pre") {
         return ghost::cli::pre(argc, argv, g_verbose);
     } else if (command == "post") {

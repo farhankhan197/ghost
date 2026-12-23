@@ -109,6 +109,20 @@ TEST(InstallerIntegration, TempRepoSetup) {
     EXPECT_TRUE(fs::exists(repo.path + "/.git/hooks"));
 }
 
+TEST(InstallerIntegration, CustomHookPreventsPartialSetup) {
+    TempGitRepo repo;
+    fs::path root(repo.path);
+    auto custom = root / ".git/hooks/pre-push";
+    std::ofstream(custom) << "custom";
+    int rc = 0;
+    auto out = runCapture(envHomePrefix(root / "home") + quotePath(ghostBin()) +
+        " init --owner --mode transparent --force", repo.path, &rc);
+    EXPECT_NE(rc, 0) << out;
+    EXPECT_EQ(readText(custom), "custom");
+    EXPECT_FALSE(fs::exists(root / ".git/hooks/post-commit"));
+    EXPECT_FALSE(fs::exists(root / "ghost.yml"));
+}
+
 TEST(InstallerIntegration, InitInstallsGlobalAgentCaptureHooksOnly) {
     TempGitRepo repo;
     int rc = 0;
@@ -195,7 +209,9 @@ TEST(InstallerIntegration, InitInstallsGlobalAgentCaptureHooksOnly) {
 
     std::string cursor = readText(home / ".cursor" / "hooks.json");
     EXPECT_NE(cursor.find("\"beforeFileEdit\""), std::string::npos);
-    EXPECT_NE(cursor.find("\"afterFileEdit\""), std::string::npos);
+    EXPECT_NE(cursor.find("do-not-keep"), std::string::npos);
+    EXPECT_NE(cursor.find("\"preToolUse\""), std::string::npos);
+    EXPECT_NE(cursor.find("\"postToolUse\""), std::string::npos);
     EXPECT_NE(cursor.find("--agent cursor"), std::string::npos);
     EXPECT_NE(cursor.find("\"unrelatedSetting\""), std::string::npos);
     EXPECT_NE(cursor.find("\"keep\": true"), std::string::npos);

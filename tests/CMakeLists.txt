@@ -9,6 +9,8 @@ add_executable(ghost-tests
   unit/test_git_ref.cpp
   unit/test_core_utils.cpp
   unit/test_checkpoint_json.cpp
+  unit/test_hooks_json.cpp
+  unit/test_db_transactions.cpp
   unit/test_process.cpp
   unit/test_cli_commands.cpp
   integration/test_checkpoint.cpp
@@ -24,6 +26,7 @@ add_executable(ghost-tests
   integration/test_installer.cpp
   integration/test_governance_cli.cpp
   integration/test_rewrite.cpp
+  integration/test_concurrency.cpp
 )
 
 target_link_libraries(ghost-tests PRIVATE ghost_core GTest::gtest_main)
@@ -46,4 +49,5 @@ target_include_directories(ghost-tests PRIVATE
 )
 
 include(GoogleTest)
-gtest_discover_tests(ghost-tests)
+# CLI assertions compare plain text on both Unix and Windows runners.
+gtest_discover_tests(ghost-tests PROPERTIES ENVIRONMENT "NO_COLOR=1")

@@ -11,6 +11,7 @@ namespace checkpoint {
 struct FileChanges {
     std::string file_path;
     note::LineRangeSet added_ranges;
+    std::string blob_ids;
     int additions;
     int deletions;
 };

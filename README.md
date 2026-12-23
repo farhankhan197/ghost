@@ -157,6 +157,32 @@ Pending sessions live in the repo-local SQLite DB. Durable attribution lives in 
 - **Global agent capture hooks**: `ghost init` also installs tool hooks into your global agent config directories (Codex, Claude Code, Cursor, Antigravity, OpenCode) so edits are captured regardless of which repo you’re in.
 - **Notes transport**: `ghost init` configures `remote.origin.push` so Ghost note refs are pushed alongside commits.
 
+### Codex Desktop capture
+
+If a Desktop edit appears in Git but `ghost status` shows no pending attribution,
+check `/hooks` in Codex. Both Ghost commands must be enabled and trusted.
+To trace delivery, create an empty `~/.ghost/hook-debug.log` file. Ghost logs
+timestamps, phases and outcomes for Codex hook calls, without recording paths
+or patch contents. Logging stops at about 1 MiB. Rename the log to disable it.
+
+For Desktop sessions that report completed file changes without delivering
+tool hooks, run this from the repository in a separate terminal.
+
+```sh
+ghost watch-codex --thread <thread-uuid>
+```
+
+Use `ghost watch-codex` when the shell already has `CODEX_THREAD_ID`.
+The watcher starts at the end of that thread's local session log. It reads
+new events locally and checks completed file changes against the working
+tree before recording attribution. It skips nested repositories, ignored
+paths, moves, events over 8 MiB and edits it cannot verify. Shell writes
+without a file-change event are outside its scope.
+
+Run `ghost watch-codex --stop` from the same repository to stop watching
+or clear a stale watcher registration. Start a new watcher when switching
+threads or restarting Windows. Earlier changes are never backfilled.
+
 ## Documentation
 
 - [Contributor Guide](CONTRIBUTING.md)

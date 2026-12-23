@@ -152,11 +152,12 @@ export const GhostPlugin = async ({ $, directory, worktree }) => {
         currentModel = extractModelFromTool(input, output) || currentModel || detectModel() || "opencode"
         writeModelFile(currentModel)
         const cp = getGhostPath()
+        const callID = input?.callID || input?.callId || ""
         const filePath = resolveFilePath(extractPath(input, output), directory, worktree)
         if (filePath) {
-          await $`${cp} pre --agent opencode --file ${filePath}`.quiet().catch(() => {})
+          await $`${cp} pre --agent opencode --call-id ${callID} --file ${filePath}`.quiet().catch(() => {})
         } else {
-          await $`${cp} pre --agent opencode`.quiet().catch(() => {})
+          await $`${cp} pre --agent opencode --call-id ${callID}`.quiet().catch(() => {})
         }
       }
     },
@@ -165,11 +166,12 @@ export const GhostPlugin = async ({ $, directory, worktree }) => {
         currentModel = extractModelFromTool(input, output) || currentModel || detectModel() || "opencode"
         writeModelFile(currentModel)
         const cp = getGhostPath()
+        const callID = input?.callID || input?.callId || ""
         const filePath = resolveFilePath(extractPath(input, output), directory, worktree)
         if (filePath) {
-          await $`${cp} post --agent opencode --model ${currentModel} --file ${filePath}`.quiet().catch(() => {})
+          await $`${cp} post --agent opencode --call-id ${callID} --model ${currentModel} --file ${filePath}`.quiet().catch(() => {})
         } else {
-          await $`${cp} post --agent opencode --model ${currentModel}`.quiet().catch(() => {})
+          await $`${cp} post --agent opencode --call-id ${callID} --model ${currentModel}`.quiet().catch(() => {})
         }
       }
     },

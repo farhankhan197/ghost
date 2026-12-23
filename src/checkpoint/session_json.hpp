@@ -24,6 +24,8 @@ struct CapturedSession {
     int deletions = 0;
     bool committed = false;
     std::vector<SessionEntry> entries;
+    // Stored only for captured edits. Older sessions lack this field.
+    std::string edit_hash;
 };
 
 class SessionJson {

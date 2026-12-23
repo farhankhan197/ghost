@@ -114,14 +114,14 @@ void normalizePending(std::vector<persist::Session>& sessions, const std::string
     sessions = std::move(unique);
 }
 
-std::vector<persist::Session> loadPending(const std::string& repoRoot) {
-    std::vector<persist::Session> sessions;
+bool loadPending(const std::string& repoRoot, std::vector<persist::Session>& sessions) {
+    sessions.clear();
+    std::error_code ec;
+    if (!fs::exists(fs::path(repoRoot) / ".git/ghost/ghost.db", ec)) return !ec;
     auto* db = persist::getRepoDb(repoRoot);
-    if (db) {
-        sessions = db->loadSessions(true);
-    }
+    if (!db || !db->loadSessionsChecked(sessions, true)) return false;
     normalizePending(sessions, repoRoot);
-    return sessions;
+    return true;
 }
 
 }

@@ -1,10 +1,9 @@
 #include "signature.hpp"
+#include "git/engine.hpp"
 #include "process.hpp"
 #include "text.hpp"
 
-#include <ctime>
 #include <filesystem>
-#include <fstream>
 #include <sstream>
 
 namespace ghost {
@@ -21,18 +20,8 @@ std::string hashFile(const std::string& path) {
 }
 
 std::string hashText(const std::string& repoRoot, const std::string& content) {
-    std::error_code ec;
-    std::filesystem::path tmpDir = std::filesystem::path(repoRoot) / ".git" / "ghost";
-    std::filesystem::create_directories(tmpDir, ec);
-    std::filesystem::path tmpPath = tmpDir / ("hash-" + std::to_string(std::time(nullptr)) + ".txt");
-    {
-        std::ofstream out(tmpPath);
-        if (!out.is_open()) return "";
-        out << content;
-    }
-    std::string digest = hashFile(tmpPath.string());
-    std::filesystem::remove(tmpPath, ec);
-    return digest;
+    // Git notes are blobs. Do not apply Windows text-mode or worktree filters.
+    return git::Engine::hashObject(repoRoot, content);
 }
 
 std::map<std::string, std::string> parseSimpleSignature(const std::string& content) {

@@ -65,15 +65,38 @@ public:
     bool isOpen() const;
     std::string lastError() const;
 
+    // --- Transactions ---
+    // RAII guard for multi-statement atomic writes. Uses BEGIN IMMEDIATE so
+    // a second concurrent writer waits (busy_timeout) instead of failing.
+    class Transaction {
+    public:
+        explicit Transaction(Database& db);
+        ~Transaction();
+        Transaction(const Transaction&) = delete;
+        Transaction& operator=(const Transaction&) = delete;
+        bool ok() const { return active_; }
+        bool commit();
+    private:
+        Database& db_;
+        bool active_;
+    };
+
+    bool beginImmediate();
+    bool commit();
+    bool rollback();
+
     // --- Checkpoints ---
     int saveCheckpoint(const Checkpoint& cp);
     std::vector<Checkpoint> loadCheckpoints(bool unprocessedOnly = true);
+    bool loadCheckpointsChecked(std::vector<Checkpoint>& rows, bool unprocessedOnly = true);
     bool markCheckpointProcessed(int id);
     bool clearCheckpoints();
+    bool pruneProcessedCheckpoints();
 
     // --- Sessions ---
     int saveSession(const Session& sess);
     std::vector<Session> loadSessions(bool uncommittedOnly = true);
+    bool loadSessionsChecked(std::vector<Session>& rows, bool uncommittedOnly = true);
     bool markSessionCommitted(int id);
     bool clearSessions();
 
@@ -97,6 +120,7 @@ public:
     // --- Recovery ---
     bool saveRecoverySession(const std::string& sessionId, const std::string& jsonData);
     std::vector<std::pair<std::string, std::string>> loadRecoverySessions();
+    bool deleteRecoverySession(const std::string& sessionId);
     bool clearRecoverySessions();
 
 private:

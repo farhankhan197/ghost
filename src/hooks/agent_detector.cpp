@@ -45,10 +45,10 @@ bool AgentDetector::isInstalled(const std::string& agent) {
         return fileExists(home + "/.cursor/hooks.json") || commandExists("cursor");
     }
     if (agent == "copilot") {
-        return commandExists("copilot");
+        return fileExists(home + "/.copilot/hooks/ghost.json") || commandExists("copilot");
     }
     if (agent == "codex") {
-        return fileExists(home + "/.codex/config.toml") || commandExists("codex");
+        return fileExists(home + "/.codex/config.toml") || fileExists(home + "/.codex/hooks.json") || commandExists("codex");
     }
     if (agent == "opencode") {
         return fileExists(home + "/.config/opencode/plugins/ghost.ts") ||
@@ -70,7 +70,7 @@ std::string AgentDetector::getGlobalConfigDir(const std::string& agent) {
     std::string home = util::Files::homeDir();
     if (agent == "claude") return home + "/.claude";
     if (agent == "cursor") return home + "/.cursor";
-    if (agent == "copilot") return home + "/.config/github-copilot";
+    if (agent == "copilot") return home + "/.copilot/hooks";
     if (agent == "codex") return home + "/.codex";
     if (agent == "opencode") return home + "/.config/opencode/plugins";
     if (agent == "antigravity") return home + "/.gemini/config";

@@ -189,27 +189,15 @@ static bool applyPolicyMode(const std::string& repoRoot, const std::string& mode
     return ok;
 }
 
-static bool configureNotesRefs(const std::string& repoRoot) {
-    std::string existing = captureGit({"config", "--get-all", "remote.origin.push"}, repoRoot);
-    auto addOnce = [&](const std::string& ref) {
-        if (existing.find(ref) == std::string::npos) {
-            captureGit({"config", "--add", "remote.origin.push", ref}, repoRoot);
-        }
-    };
-    addOnce("refs/notes/ghost");
-    addOnce("refs/notes/ghost-verified");
-    addOnce("refs/notes/ghost-signatures");
-    return true;
-}
-
 static bool writeTextFileIfMissing(const std::filesystem::path& path, const std::string& content, bool force) {
     std::error_code ec;
-    if (!force && std::filesystem::exists(path, ec)) return true;
+    if (!force && std::filesystem::exists(path, ec)) return std::filesystem::is_regular_file(path, ec);
     std::filesystem::create_directories(path.parent_path(), ec);
     std::ofstream file(path);
     if (!file.is_open()) return false;
     file << content;
-    return true;
+    file.close();
+    return file.good();
 }
 
 static std::string inferGitHubOwnerFromOrigin() {
@@ -560,7 +548,7 @@ static bool writeOwnerArtifacts(const std::string& repoRoot, const ghost::config
 }
 
 static std::string agentListLabel(const std::vector<std::string>& agents) {
-    if (agents.empty()) return "none detected";
+    if (agents.empty()) return "none selected";
     std::ostringstream out;
     for (size_t i = 0; i < agents.size(); ++i) {
         if (i > 0) out << ", ";
@@ -586,7 +574,8 @@ static void printInitDryRun(bool ownerMode,
     }
     std::cout << Ux::checkRow("skipped", "repo hooks", "would configure commit, rewrite, merge, checkout, and pre-push hooks");
     std::cout << Ux::checkRow("skipped", "notes push", "would configure Ghost notes refs");
-    std::cout << Ux::checkRow("skipped", "agent capture hooks", "would configure " + agentListLabel(selectedAgents));
+    std::cout << Ux::checkRow("skipped", "agent capture hooks", selectedAgents.empty()
+        ? "none selected" : "would configure globally for " + agentListLabel(selectedAgents));
     std::cout << Ux::checkRow("skipped", "binaries", "would install the Ghost binary");
     if (ownerMode) {
         std::string owner = githubOwner.empty() ? "CODEOWNERS placeholder" : normalizeCodeOwner(githubOwner);
@@ -595,34 +584,37 @@ static void printInitDryRun(bool ownerMode,
     std::cout << "\n";
 }
 
-static void printInitCompletion(bool ownerMode,
-                                bool contributorMode,
-                                bool policyOk,
+static bool printInitCompletion(bool ownerMode,
+                                const std::vector<std::string>& selectedAgents,
                                 bool ownerArtifactsOk,
-                                bool repoHooksOk,
                                 bool notesOk,
-                                bool agentHooksOk,
-                                bool binariesOk) {
+                                bool agentHooksOk) {
     using namespace ghost::output;
-    std::cout << Style::header(ownerMode ? "OWNER SETUP READY" : "CONTRIBUTOR SETUP READY");
+    const bool ready = ownerArtifactsOk && notesOk && agentHooksOk;
+    std::string heading = ownerMode ? "OWNER SETUP" : "CONTRIBUTOR SETUP";
+    std::cout << Style::header(heading + (ready ? " READY" : " INCOMPLETE"));
     if (ownerMode) {
-        std::cout << Ux::checkRow(policyOk ? "ready" : "missing", "owner policy", policyOk ? "ghost.yml is configured" : "ghost.yml could not be written");
+        std::cout << Ux::checkRow("ready", "owner policy", "ghost.yml is configured");
         std::cout << Ux::checkRow(ownerArtifactsOk ? "ready" : "missing", "workflow/docs", "Ghost Audit, GHOST.md, CODEOWNERS");
-    } else if (contributorMode) {
-        std::cout << Ux::checkRow(policyOk ? "ready" : "missing", "owner policy preserved", policyOk ? "ghost.yml was not changed" : "ghost.yml is missing");
+    } else {
+        std::cout << Ux::checkRow("ready", "owner policy preserved", "ghost.yml was not changed");
     }
-    std::cout << Ux::checkRow(repoHooksOk ? "ready" : "missing", "repo hooks", "commit attribution and pre-push enforcement");
-    std::cout << Ux::checkRow(notesOk ? "ready" : "missing", "notes push", "Ghost attribution notes will travel with pushes");
-    std::cout << Ux::checkRow(agentHooksOk ? "ready" : "missing", "agent capture hooks", "global tool-call capture");
-    std::cout << Ux::checkRow(binariesOk ? "ready" : "missing", "binaries", "ghost");
+    std::cout << Ux::checkRow("ready", "repo hooks", "commit attribution and pre-push enforcement");
+    std::cout << Ux::checkRow(notesOk ? "ready" : "missing", "notes push", notesOk
+        ? "Ghost attribution notes will travel with pushes" : "incomplete Git push configuration");
+    std::cout << Ux::checkRow(selectedAgents.empty() ? "skipped" : (agentHooksOk ? "ready" : "missing"),
+        "agent capture hooks", agentListLabel(selectedAgents));
+    std::cout << Ux::checkRow("ready", "binaries", "ghost");
 
-    if (ownerMode) {
+    if (!ready) {
+        std::cout << Ux::nextBlock({"Resolve the reported problems, then run ghost init again.", "ghost doctor"});
+    } else if (ownerMode) {
         std::cout << Ux::nextBlock({
             "git add ghost.yml GHOST.md .github/CODEOWNERS .github/workflows/ghost-audit.yml",
             "git commit -m \"Add Ghost policy\"",
             "enable branch protection for Ghost Audit and CODEOWNERS review"
         });
-    } else if (contributorMode) {
+    } else {
         std::cout << Ux::nextBlock({
             "ghost status",
             "git add <files> && ghost check",
@@ -630,6 +622,7 @@ static void printInitCompletion(bool ownerMode,
         });
     }
     std::cout << "\n";
+    return ready;
 }
 
 void printSuggestion(const std::string& unknown) {
@@ -1044,8 +1037,17 @@ int banish(int argc, char* argv[]) {
 int init(int argc, char* argv[], bool verbose) {
     g_verbose = verbose;
     bool global = hasFlag(argc, argv, "--global") || hasFlag(argc, argv, "-g");
+    bool dryRun = hasFlag(argc, argv, "--dry-run") || hasFlag(argc, argv, "-n");
+    bool skipAgentHooks = hasFlag(argc, argv, "--no-agent-hooks");
     if (global) {
-        return ghost::hooks::Installer::installGlobal();
+        if (dryRun) {
+            std::cout << output::Style::header("init dry run");
+            std::cout << output::Ux::checkRow("skipped", "binaries", "would install the Ghost binary");
+            std::cout << output::Ux::checkRow("skipped", "agent capture hooks", skipAgentHooks
+                ? "none selected" : "would configure globally for " + agentListLabel(hooks::AgentHooks::defaultCaptureAgents()));
+            return GHOST_EXIT_OK;
+        }
+        return skipAgentHooks ? hooks::Installer::installBin() : hooks::Installer::installGlobal();
     }
 
     std::string repoRoot = ghost::git::Repo::getRoot();
@@ -1056,7 +1058,6 @@ int init(int argc, char* argv[], bool verbose) {
 
     bool yesMode = hasFlag(argc, argv, "--yes") || hasFlag(argc, argv, "-y");
     bool interactive = hasFlag(argc, argv, "--interactive") || hasFlag(argc, argv, "-i");
-    bool dryRun = hasFlag(argc, argv, "--dry-run") || hasFlag(argc, argv, "-n");
     bool ownerMode = hasFlag(argc, argv, "--owner");
     bool contributorMode = hasFlag(argc, argv, "--contributor");
     bool explicitOwnerMode = ownerMode;
@@ -1073,6 +1074,11 @@ int init(int argc, char* argv[], bool verbose) {
 
     std::string ymlPath = repoRoot + "/ghost.yml";
     bool ymlExists = fileExists(ymlPath);
+    std::error_code policyError;
+    if (ymlExists && !std::filesystem::is_regular_file(ymlPath, policyError)) {
+        std::cerr << output::Style::error("Expected a regular file at ghost.yml") << "\n";
+        return GHOST_EXIT_ERROR;
+    }
     GitHubRepoSlug remoteSlug = inferGitHubRepoFromOrigin();
     bool hasGitHubRemote = !remoteSlug.owner.empty();
     bool canOwnExistingPolicy = false;
@@ -1095,6 +1101,11 @@ int init(int argc, char* argv[], bool verbose) {
     if (ownerMode && !canOwnExistingPolicy) {
         std::cerr << ghost::output::Style::error("This repository appears to be owned by someone else.\n")
                   << ghost::output::Style::dim("  Running contributor setup instead preserves owner policy. Use --contributor or ask a maintainer for access.\n");
+        return GHOST_EXIT_ERROR;
+    }
+    if (contributorMode && !ymlExists) {
+        std::cerr << output::Style::error("Owner policy missing") << "\n"
+                  << output::Style::dim("  Ask a maintainer to run ghost init --owner and commit ghost.yml.\n");
         return GHOST_EXIT_ERROR;
     }
 
@@ -1185,18 +1196,23 @@ int init(int argc, char* argv[], bool verbose) {
     }
 
     // Interactive wizard
-    bool runPolicyWizard = interactive && isInteractive();
+    const bool runAgentWizard = interactive && terminal;
+    const bool runPolicyWizard = runAgentWizard && ownerMode;
     if (runPolicyWizard) {
         std::cout << Style::header("Ghost Setup Wizard") << "\n";
         std::cout << Style::dim("  Configure Ghost for this repository.\n\n");
 
         // Step 1: Threshold
-        std::vector<std::string> thresholdOpts = {"80% (default)", "50% (strict)", "30% (very strict)", "Custom"};
+        std::vector<std::string> thresholdOpts = {std::to_string(threshold) + "% (current)", "50%", "30%", "Custom"};
         int threshChoice = selectMenu("AI attribution threshold", thresholdOpts, 0);
         if (threshChoice < 0) return GHOST_EXIT_ERROR;
         if (threshChoice == 3) {
-            std::string custom = inputPrompt("Enter threshold percentage (0-100)", "80");
-            try { threshold = std::stoi(custom); } catch (...) { threshold = 80; }
+            const auto custom = util::Text::parseInt(inputPrompt("Enter threshold percentage (0-100)", std::to_string(threshold)));
+            if (!custom || *custom < 0 || *custom > 100) {
+                std::cerr << Style::error("Threshold must be a whole number from 0 to 100.") << "\n";
+                return GHOST_EXIT_ERROR;
+            }
+            threshold = *custom;
         } else if (threshChoice == 1) {
             threshold = 50;
         } else if (threshChoice == 2) {
@@ -1205,17 +1221,20 @@ int init(int argc, char* argv[], bool verbose) {
 
         // Step 2: Required
         std::vector<std::string> reqOpts = {"No (permissive)", "Yes (enforce on push)"};
-        int reqChoice = selectMenu("Require Ghost attribution?", reqOpts, 0);
+        int reqChoice = selectMenu("Require Ghost attribution?", reqOpts, required ? 1 : 0);
         if (reqChoice < 0) return GHOST_EXIT_ERROR;
         required = (reqChoice == 1);
 
         // Step 3: On exceed
         std::vector<std::string> exceedOpts = {"block", "warn", "allow"};
-        int exceedChoice = selectMenu("Policy when AI% exceeds threshold", exceedOpts, 0);
+        int exceedChoice = selectMenu("Policy when AI% exceeds threshold", exceedOpts,
+                                      onExceed == "warn" ? 1 : onExceed == "allow" ? 2 : 0);
         if (exceedChoice < 0) return GHOST_EXIT_ERROR;
         onExceed = exceedOpts[exceedChoice];
+    }
 
-        // Step 4: Agents
+    // The contributor wizard only selects agents. An empty selection is intentional.
+    if (runAgentWizard && !skipAgentHooks) {
         auto detected = ghost::hooks::AgentDetector::detectInstalled();
         if (!detected.empty()) {
             std::cout << "\n" << Style::bold(Style::blue("Detected Agents")) << "\n";
@@ -1224,10 +1243,10 @@ int init(int argc, char* argv[], bool verbose) {
             }
             std::cout << "\n";
 
-            bool installAll = confirmPrompt("Install hooks for all detected agents?", true);
+            bool installAll = confirmPrompt("Install global hooks for all detected agents?", true);
             if (!installAll) {
                 for (const auto& a : detected) {
-                    if (confirmPrompt("Install hook for " + a + "?", true)) {
+                    if (confirmPrompt("Install global hook for " + a + "?", false)) {
                         selectedAgents.push_back(a);
                     }
                 }
@@ -1237,7 +1256,11 @@ int init(int argc, char* argv[], bool verbose) {
                 }
             }
         }
+    } else if (!skipAgentHooks) {
+        selectedAgents = ghost::hooks::AgentHooks::defaultCaptureAgents();
+    }
 
+    if (runPolicyWizard) {
         // Step 5: Ignore patterns
         std::cout << "\n" << Style::bold(Style::blue("Ignore Patterns")) << "\n";
         std::cout << "  Pre-filled based on repo contents:\n";
@@ -1253,17 +1276,16 @@ int init(int argc, char* argv[], bool verbose) {
         }
     }
 
-    if (selectedAgents.empty()) {
-        selectedAgents = ghost::hooks::AgentHooks::defaultCaptureAgents();
-    }
-
     // Dry run preview
     if (dryRun) {
         printInitDryRun(ownerMode, contributorMode, policyMode, threshold, required, githubOwner, selectedAgents);
         return GHOST_EXIT_OK;
     }
 
-    bool policyOk = true;
+    if (!hooks::Installer::canInstallRepo(repoRoot)) {
+        std::cerr << Style::error("SETUP INCOMPLETE") << "\n";
+        return GHOST_EXIT_ERROR;
+    }
 
     // Write ghost.yml unless this is contributor-only setup.
     if (!contributorMode) {
@@ -1327,13 +1349,14 @@ int init(int argc, char* argv[], bool verbose) {
                 yml << "  - " << p << "\n";
             }
         }
+        yml.close();
+        if (!yml.good()) {
+            std::cerr << Style::error("Failed to write ghost.yml") << "\n";
+            return GHOST_EXIT_ERROR;
+        }
         std::cout << "  " << Style::success(std::string(ymlExists ? "Updated" : "Created") + " ghost.yml") << "\n";
         logVerbose("wrote ghost.yml to " + ymlPath);
         }
-    } else if (!ymlExists) {
-        std::cerr << Style::error("Owner policy missing") << "\n"
-                  << Style::dim("  Ask a maintainer to run ghost init --owner and commit ghost.yml.\n");
-        return GHOST_EXIT_ERROR;
     } else {
         std::cout << "  " << Style::success("Found owner policy ghost.yml") << "\n";
     }
@@ -1341,16 +1364,20 @@ int init(int argc, char* argv[], bool verbose) {
     // Ensure the ghost binary is available from a stable location.
     int binResult = ghost::hooks::Installer::installBin();
     if (binResult != GHOST_EXIT_OK) {
-        std::cerr << Style::warning("Warning: Ghost binary could not be installed to ~/.ghost/bin") << "\n";
+        std::cerr << Style::error("SETUP INCOMPLETE") << "\n"
+                  << "  Could not install Ghost in ~/.ghost/bin. Check write permissions and retry.\n";
+        return GHOST_EXIT_ERROR;
     }
 
     // Install repo hooks.
     int hooksResult = ghost::hooks::Installer::installRepo(repoRoot);
     if (hooksResult != GHOST_EXIT_OK) {
-        std::cerr << Style::warning("Warning: some hooks may not have installed correctly") << "\n";
+        std::cerr << Style::error("SETUP INCOMPLETE") << "\n"
+                  << "  Could not install repository hooks. Run ghost doctor for details.\n";
+        return GHOST_EXIT_ERROR;
     }
 
-    bool notesOk = configureNotesRefs(repoRoot);
+    bool notesOk = hooks::Installer::hasNotesRefs(repoRoot);
 
     bool ownerArtifactsOk = true;
     if (ownerMode) {
@@ -1367,7 +1394,8 @@ int init(int argc, char* argv[], bool verbose) {
     bool agentHooksOk = true;
     if (!selectedAgents.empty()) {
         for (const auto& agent : selectedAgents) {
-            if (ghost::hooks::AgentHooks::installForAgent(repoRoot, agent, true)) {
+            if (ghost::hooks::AgentHooks::installForAgent(repoRoot, agent, true) &&
+                ghost::hooks::AgentHooks::hasCaptureHooks(agent)) {
                 std::cout << "  " << Style::success("Installed global hook for " + agent) << "\n";
             } else {
                 std::cerr << Style::warning("  Could not install global hook for " + agent) << "\n";
@@ -1376,17 +1404,8 @@ int init(int argc, char* argv[], bool verbose) {
         }
     }
 
-    printInitCompletion(
-        ownerMode,
-        contributorMode,
-        policyOk,
-        ownerArtifactsOk,
-        hooksResult == GHOST_EXIT_OK,
-        notesOk,
-        agentHooksOk,
-        binResult == GHOST_EXIT_OK
-    );
-    return GHOST_EXIT_OK;
+    const bool ready = printInitCompletion(ownerMode, selectedAgents, ownerArtifactsOk, notesOk, agentHooksOk);
+    return ready ? GHOST_EXIT_OK : GHOST_EXIT_ERROR;
 }
 
 } // namespace cli

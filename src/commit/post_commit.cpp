@@ -8,13 +8,14 @@
 #include "diff.hpp"
 #include "path.hpp"
 #include "git/command.hpp"
-#include "engine.hpp"
+#include "util/signature.hpp"
 #include "note_index.hpp"
 #include "persist/db.hpp"
 #include "config/ghost_config.hpp"
 #include "checkpoint/session_json.hpp"
 #include "signing/ssh_signing.hpp"
 #include <fstream>
+#include <filesystem>
 #include <sstream>
 #include <vector>
 #include <map>
@@ -39,6 +40,7 @@ static std::set<std::string> getCommitChangedFiles(const std::string& repoRoot, 
 
 struct ParsedSession {
     std::string session_id;
+    std::string edit_hash;
     std::string agent;
     std::string model;
     std::string author;
@@ -54,6 +56,7 @@ struct ParsedSession {
 
 static std::string sessionFingerprint(const ParsedSession& session, const std::string& repoRoot) {
     checkpoint::CapturedSession captured;
+    captured.edit_hash = session.edit_hash;
     captured.session_id = session.session_id;
     captured.agent = session.agent;
     captured.model = session.model;
@@ -80,6 +83,7 @@ static int countSessionAdditions(const ParsedSession& session) {
 
 static std::string serializeSessionJson(const ParsedSession& session) {
     checkpoint::CapturedSession captured;
+    captured.edit_hash = session.edit_hash;
     captured.db_id = session.db_id;
     captured.session_id = session.session_id;
     captured.agent = session.agent;
@@ -110,19 +114,16 @@ static std::string getGitEmail(const std::string& repoRoot) {
     return email;
 }
 
-static std::string hashText(const std::string& repoRoot, const std::string& content) {
-    return git::Engine::hashObject(repoRoot, content);
-}
-
-static void writeNoteSignature(
+static bool writeNoteSignature(
     const std::string& repoRoot,
     const std::string& commitSha,
     const std::string& ghostNote,
     const std::string& verifiedNote
 ) {
     std::string signer = getGitEmail(repoRoot);
-    std::string ghostDigest = ghostNote.empty() ? "absent" : hashText(repoRoot, ghostNote);
-    std::string verifiedDigest = verifiedNote.empty() ? "absent" : hashText(repoRoot, verifiedNote);
+    std::string ghostDigest = ghostNote.empty() ? "absent" : util::hashText(repoRoot, ghostNote);
+    std::string verifiedDigest = verifiedNote.empty() ? "absent" : util::hashText(repoRoot, verifiedNote);
+    if (ghostDigest.empty() || verifiedDigest.empty()) return false;
     auto cfg = config::GhostConfigReader::load(repoRoot);
     long long ts = static_cast<long long>(std::time(nullptr));
 
@@ -142,8 +143,7 @@ static void writeNoteSignature(
             sig << "key_fingerprint: " << signedPayload.key_fingerprint << "\n";
             sig << "payload_b64: " << signedPayload.payload_b64 << "\n";
             sig << "signature_b64: " << signedPayload.signature_b64 << "\n";
-            git::Notes::write(repoRoot, "refs/notes/ghost-signatures", commitSha, sig.str());
-            return;
+            return git::Notes::write(repoRoot, "refs/notes/ghost-signatures", commitSha, sig.str());
         }
     }
     sig << "schema: ghost-note-signature/1\n";
@@ -152,7 +152,7 @@ static void writeNoteSignature(
     sig << "verified_digest: " << verifiedDigest << "\n";
     sig << "signer: " << (signer.empty() ? "unknown" : signer) << "\n";
     sig << "ts: " << ts << "\n";
-    git::Notes::write(repoRoot, "refs/notes/ghost-signatures", commitSha, sig.str());
+    return git::Notes::write(repoRoot, "refs/notes/ghost-signatures", commitSha, sig.str());
 }
 
 static std::string writeVerifiedNote(const std::string& repoRoot, const std::string& commitSha, int sessionCount) {
@@ -165,7 +165,7 @@ static std::string writeVerifiedNote(const std::string& repoRoot, const std::str
     vnote.sessions = sessionCount;
 
     std::string content = note::VerifiedWriter::write(vnote);
-    git::Notes::write(repoRoot, "refs/notes/ghost-verified", commitSha, content);
+    if (!git::Notes::write(repoRoot, "refs/notes/ghost-verified", commitSha, content)) return {};
     return content;
 }
 
@@ -178,9 +178,20 @@ static int ghostNoteSessionCount(const std::string& rawNote) {
 
 int PostCommit::run(const std::string& repoRoot, const std::string& commitSha) {
     std::vector<ParsedSession> sessions;
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(repoRoot) / ".git" / "ghost", ec);
     auto* db = persist::getRepoDb(repoRoot);
-    if (db) {
-        auto dbSessions = db->loadSessions(true);
+    if (ec || !db) {
+        std::cerr << "Could not open Ghost's attribution database. Run ghost post-commit again after repair.\n";
+        return 1;
+    }
+    auto databaseError = [&]() {
+        std::cerr << "Could not finalize attribution: " << db->lastError() << "\n";
+        return 1;
+    };
+    {
+        std::vector<persist::Session> dbSessions;
+        if (!db->loadSessionsChecked(dbSessions)) return databaseError();
         for (const auto& s : dbSessions) {
             ParsedSession parsed;
             parsed.session_id = s.session_id;
@@ -197,6 +208,7 @@ int PostCommit::run(const std::string& repoRoot, const std::string& commitSha) {
 
             auto captured = checkpoint::SessionJson::parse(s.json_data);
             if (captured) {
+                parsed.edit_hash = captured->edit_hash;
                 for (const auto& entry : captured->entries) {
                     parsed.entries.push_back({entry.file_path, entry.ranges});
                 }
@@ -313,6 +325,12 @@ int PostCommit::run(const std::string& repoRoot, const std::string& commitSha) {
             for (const auto& e : s.entries) {
                 std::string entryPath = git::Path::normalizeRepoPathOrEmpty(e.first, repoRoot);
                 if (commitFiles.find(entryPath) == commitFiles.end()) continue;
+                // A deletion has no added ranges. It must never claim an
+                // unrelated addition to the same file on a later commit.
+                if (e.second.empty() && s.deletions > 0) {
+                    if (commitRanges.deleted.count(entryPath)) consumedRanges[s.session_id][entryPath] = {};
+                    continue;
+                }
                 auto commitRangeIt = commitRanges.added.find(entryPath);
                 if (commitRangeIt == commitRanges.added.end() || commitRangeIt->second.empty()) continue;
 
@@ -368,7 +386,11 @@ int PostCommit::run(const std::string& repoRoot, const std::string& commitSha) {
         if (!entries.empty()) {
             std::string noteContent = note::NoteWriter::write(entries, sessionMap, commitSha);
             ghostNoteWritten = git::Notes::write(repoRoot, "refs/notes/ghost", commitSha, noteContent);
-            if (ghostNoteWritten) writtenGhostNote = noteContent;
+            if (!ghostNoteWritten) {
+                std::cerr << "Could not write Ghost attribution. Pending sessions retained.\n";
+                return 1;
+            }
+            writtenGhostNote = noteContent;
         }
     }
 
@@ -381,22 +403,34 @@ int PostCommit::run(const std::string& repoRoot, const std::string& commitSha) {
         verifiedSessionCount = ghostNoteWritten ? sessionCount : 0;
     }
     std::string writtenVerifiedNote = writeVerifiedNote(repoRoot, commitSha, verifiedSessionCount);
+    if (writtenVerifiedNote.empty()) {
+        std::cerr << "Could not write Ghost verification. Pending sessions retained.\n";
+        return 1;
+    }
     std::string storedVerifiedNote = git::Notes::show(repoRoot, "refs/notes/ghost-verified", commitSha);
     if (storedVerifiedNote.empty()) {
         storedVerifiedNote = writtenVerifiedNote;
     }
-    writeNoteSignature(repoRoot, commitSha, storedGhostNote, storedVerifiedNote);
+    if (!writeNoteSignature(repoRoot, commitSha, storedGhostNote, storedVerifiedNote)) {
+        std::cerr << "Could not write Ghost note signature. Pending sessions retained.\n";
+        return 1;
+    }
 
-    // Update note index
+    // Publish the cache and session changes together, only after Git accepted the notes.
+    persist::Database::Transaction txn(*db);
+    if (!txn.ok()) return databaseError();
     bool hasGhostNote = !storedGhostNote.empty();
-    NoteIndex::update(repoRoot, commitSha, "refs/notes/ghost", hasGhostNote, verifiedSessionCount);
+    if (!NoteIndex::update(repoRoot, commitSha, "refs/notes/ghost", hasGhostNote, verifiedSessionCount))
+        return databaseError();
 
-    if (ghostNoteWritten) {
+    if (!consumedRanges.empty()) {
         for (const auto& duplicate : duplicateSessions) {
             auto ownerIt = fingerprintOwners.find(sessionFingerprint(duplicate, repoRoot));
             if (ownerIt == fingerprintOwners.end()) continue;
             if (consumedRanges.find(ownerIt->second) == consumedRanges.end()) continue;
-            if (db && duplicate.has_db_source && duplicate.db_id >= 0) db->markSessionCommitted(duplicate.db_id);
+            if (duplicate.has_db_source) {
+                if (!db->markSessionCommitted(duplicate.db_id)) return databaseError();
+            } else if (!db->deleteRecoverySession(duplicate.session_id)) return databaseError();
         }
 
         for (auto& session : sessions) {
@@ -428,34 +462,31 @@ int PostCommit::run(const std::string& repoRoot, const std::string& commitSha) {
 
             session.entries = remainingEntries;
             session.additions = countSessionAdditions(session);
+            // Promote any uncommitted part of a recovery note to a pending
+            // session within the same transaction. Leave unrelated notes alone.
+            if (!session.has_db_source && !db->deleteRecoverySession(session.session_id)) return databaseError();
             if (session.entries.empty()) {
-                if (db && session.has_db_source && session.db_id >= 0) db->markSessionCommitted(session.db_id);
+                if (session.has_db_source && !db->markSessionCommitted(session.db_id)) return databaseError();
             } else {
-                if (db && session.has_db_source) {
-                    persist::Session updated;
-                    updated.id = session.db_id;
-                    updated.session_id = session.session_id;
-                    updated.agent = session.agent;
-                    updated.model = session.model;
-                    updated.author = session.author;
-                    updated.ts_start = session.ts_start;
-                    updated.ts_end = session.ts_end;
-                    updated.additions = session.additions;
-                    updated.deletions = session.deletions;
-                    updated.json_data = serializeSessionJson(session);
-                    updated.committed = false;
-                    db->saveSession(updated);
-                }
+                persist::Session updated{};
+                updated.id = session.db_id;
+                updated.session_id = session.session_id;
+                updated.agent = session.agent;
+                updated.model = session.model;
+                updated.author = session.author;
+                updated.ts_start = session.ts_start;
+                updated.ts_end = session.ts_end;
+                updated.additions = session.additions;
+                updated.deletions = session.deletions;
+                updated.json_data = serializeSessionJson(session);
+                updated.committed = false;
+                if (db->saveSession(updated) < 0) return databaseError();
             }
         }
     }
 
-    // Clear recovery only after a note-consuming commit; pending sessions carry forward.
-    if (db) {
-        if (ghostNoteWritten) db->clearRecoverySessions();
-        db->clearCheckpoints();
-    }
-
+    // A different tool may be between its pre and post hooks while Git commits.
+    if (!db->pruneProcessedCheckpoints() || !txn.commit()) return databaseError();
     return 0;
 }
 

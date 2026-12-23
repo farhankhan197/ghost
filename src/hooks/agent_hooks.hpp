@@ -16,6 +16,10 @@ public:
     static std::vector<std::string> knownAgents();
     static std::vector<std::string> defaultCaptureAgents();
     static std::string displayName(const std::string& agent);
+    // Inspect user configuration without installing hooks or changing timestamps.
+    static bool hasCaptureHooks(const std::string& agent);
+    static bool codexHooksEnabled();
+    static std::vector<std::string> codexTrustKeys();
 };
 
 }

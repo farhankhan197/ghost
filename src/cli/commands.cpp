@@ -36,7 +36,7 @@ static const std::map<std::string, CommandInfo> COMMANDS = {
     {"init", {
         "init", {},
         "Set up repo policy, capture hooks, and contributor workflow",
-        "ghost init [--owner|--contributor] [--mode <mode>] [--github-owner <owner>] [--interactive] [--global] [--dry-run]",
+        "ghost init [--owner|--contributor] [--mode <mode>] [--github-owner <owner>] [--interactive] [--global] [--no-agent-hooks] [--dry-run]",
         {
             "ghost init                 Install Ghost binaries and auto-detect owner/contributor setup",
             "ghost init --owner         Maintainer setup: restrictive policy, CI workflow, GHOST.md",
@@ -45,9 +45,10 @@ static const std::map<std::string, CommandInfo> COMMANDS = {
             "ghost init --owner --github-owner @org/team",
             "ghost init --global        Install global agent capture hooks",
             "ghost init --interactive   Guided setup wizard",
+            "ghost init --no-agent-hooks Skip global agent configuration",
             "ghost init --dry-run         Preview what would be configured"
         },
-        {"--owner", "--contributor", "--mode", "--github-owner", "--force", "--yes", "-y", "--interactive", "-i", "--global", "-g", "--dry-run", "-n"}
+        {"--owner", "--contributor", "--mode", "--github-owner", "--force", "--yes", "-y", "--interactive", "-i", "--global", "-g", "--no-agent-hooks", "--dry-run", "-n"}
     }},
     {"uninstall", {
         "uninstall", {"u", "un"},
@@ -270,23 +271,31 @@ static const std::map<std::string, CommandInfo> COMMANDS = {
         {},
         {}
     }},
+    {"watch-codex", {
+        "watch-codex", {},
+        "Watch future completed Codex Desktop edits for this repo and one thread",
+        "ghost watch-codex [--thread <uuid>] [--stop]",
+        {"ghost watch-codex  Use CODEX_THREAD_ID and run until stopped",
+         "ghost watch-codex --stop  Stop this repository's watcher"},
+        {"--thread", "--stop"}
+    }},
     {"pre", {
         "pre", {},
         "Snapshot the working tree before agent edits (agent-hook use)",
-        "ghost pre --agent <name> [--file <path>] [--hook-json]",
+        "ghost pre --agent <name> [--file <path>] [--call-id <id>] [--hook-json]",
         {
             "ghost pre --agent opencode --file src/app.cpp"
         },
-        {"--agent", "--model", "--file", "--hook-json", "--codex-hook"}
+        {"--agent", "--model", "--file", "--call-id", "--hook-json", "--codex-hook"}
     }},
     {"post", {
         "post", {},
         "Record an agent session after agent edits (agent-hook use)",
-        "ghost post --agent <name> [--model <model>] [--file <path>] [--hook-json]",
+        "ghost post --agent <name> [--model <model>] [--file <path>] [--call-id <id>] [--hook-json] [--allow-standalone]",
         {
             "ghost post --agent opencode --model qwen3 --file src/app.cpp"
         },
-        {"--agent", "--model", "--file", "--hook-json", "--codex-hook"}
+        {"--agent", "--model", "--file", "--call-id", "--hook-json", "--codex-hook", "--allow-standalone"}
     }},
     {"reset", {
         "reset", {},

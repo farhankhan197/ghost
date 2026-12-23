@@ -99,7 +99,7 @@ int explain(int argc, char* argv[]) {
         printTopic(
             "check",
             "pre-commit preview",
-            {"staged diff only", "uncommitted Ghost sessions", "open checkpoint state", "HEAD notes for existing line attribution", "current repo ghost.yml"},
+            {"staged diff only", "pending Ghost sessions overlapping staged additions", "current repo ghost.yml"},
             {"unstaged changes", "future commit notes", "pull request base-branch policy unless --config-ref is used"},
             "Predicts whether staged changes would exceed the local policy threshold.",
             "Run 'git add <files>' first, then 'ghost check', then commit."

@@ -41,7 +41,7 @@ PolicyResult Policy::enforce(
 
     if (aiPct > threshold) {
         msg << "AI-authored lines: " << summary.ai_lines << "/" << summary.total_lines
-            << " (" << static_cast<int>(aiPct) << "%) — exceeds threshold of " << threshold << "%";
+            << " (" << aiPct << "%) — exceeds threshold of " << threshold << "%";
         if (config.on_exceed == "block") {
             msg << " — BLOCKED.";
             result.blocked = true;

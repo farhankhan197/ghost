@@ -8,6 +8,7 @@
 #include <ctime>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 
 namespace fs = std::filesystem;
 
@@ -65,46 +66,24 @@ FileChanges Session::computeChanges(const std::string& snapshotPath, const std::
     result.additions = 0;
     result.deletions = 0;
 
-    std::error_code ec;
-    bool snapshotExists = fs::exists(snapshotPath, ec);
-    bool currentExists = fs::exists(currentPath, ec);
-
-    if (!snapshotExists && currentExists) {
-        std::ifstream current(currentPath);
-        int lineCount = 0;
-        std::string line;
-        while (std::getline(current, line)) {
-            lineCount++;
-        }
-        if (lineCount > 0) {
-            result.additions = lineCount;
-            result.added_ranges = note::LineRangeSet::parse("1-" + std::to_string(lineCount));
-        }
-        return result;
+    // Missing files are represented by an empty, private file. The same
+    // diff then handles creation, deletion and replacement consistently.
+    auto diff = git::Command::run("", {"diff", "--no-index", "--no-ext-diff", "--no-textconv",
+                                       "--no-color", "--full-index", "--unified=0", "--",
+                                       snapshotPath, currentPath});
+    if (diff.ok()) return result;
+    if (diff.exitCode != 1 || diff.stdoutText.empty()) {
+        throw std::runtime_error("Cannot diff " + filePath + ": " + diff.stderrText);
     }
 
-    if (snapshotExists && !currentExists) {
-        std::ifstream snapshot(snapshotPath);
-        std::string line;
-        while (std::getline(snapshot, line)) {
-            result.deletions++;
-        }
-        return result;
-    }
-
-    if (!snapshotExists && !currentExists) {
-        return result;
-    }
-
-    std::string output = gitCapture("", {"diff", "--no-index", "--unified=0", "--", snapshotPath, currentPath});
-
-    if (output.empty()) return result;
-
-    std::istringstream stream(output);
+    std::istringstream stream(diff.stdoutText);
     std::string line;
     std::vector<std::string> rangeParts;
 
     while (std::getline(stream, line)) {
+        if (line.rfind("index ", 0) == 0) {
+            result.blob_ids = line.substr(6, line.find(' ', 6) - 6);
+        }
         if (line.size() < 4 || line.substr(0, 2) != "@@") continue;
 
         size_t minusPos = line.find('-', 2);
@@ -150,6 +129,9 @@ FileChanges Session::computeChanges(const std::string& snapshotPath, const std::
         rangesStr += rangeParts[i];
     }
 
+    if ((result.additions || result.deletions) && result.blob_ids.empty()) {
+        throw std::runtime_error("Cannot identify changed content for " + filePath);
+    }
     if (!rangesStr.empty()) {
         result.added_ranges = note::LineRangeSet::parse(rangesStr);
     }

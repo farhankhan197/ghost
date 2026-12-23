@@ -5,6 +5,7 @@
 #include "hooks/installer.hpp"
 #include "output/style.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <string>
 
@@ -46,11 +47,20 @@ int uninstall(int argc, char* argv[]) {
     return hooks::Installer::uninstallRepo(repoRoot);
 }
 
+static bool validAgent(int argc, char* argv[], const std::string& name) {
+    if (name.empty() && !hasFlag(argc, argv, "--agent")) return true;
+    const auto agents = hooks::AgentHooks::knownAgents();
+    if (std::find(agents.begin(), agents.end(), name) != agents.end()) return true;
+    std::cerr << "Expected a supported agent name after --agent\n";
+    return false;
+}
+
 int installHooks(int argc, char* argv[], bool verbose) {
     std::string specificAgent = getAgentArg(argc, argv);
+    if (!validAgent(argc, argv, specificAgent)) return kExitError;
 
     logVerbose(verbose, "install global agent hooks, agent=" + specificAgent);
-    hooks::Installer::installBin();
+    if (hooks::Installer::installBin() != 0) return kExitError;
     if (!specificAgent.empty()) {
         if (!hooks::AgentHooks::installForAgent("", specificAgent, true)) return kExitError;
     } else {
@@ -61,12 +71,13 @@ int installHooks(int argc, char* argv[], bool verbose) {
 
 int uninstallHooks(int argc, char* argv[], bool verbose) {
     std::string specificAgent = getAgentArg(argc, argv);
+    if (!validAgent(argc, argv, specificAgent)) return kExitError;
 
     logVerbose(verbose, "uninstall global agent hooks, agent=" + specificAgent);
     if (!specificAgent.empty()) {
-        hooks::AgentHooks::uninstallForAgent("", specificAgent, true);
+        if (!hooks::AgentHooks::uninstallForAgent("", specificAgent, true)) return kExitError;
     } else {
-        hooks::AgentHooks::uninstallAll("", true);
+        if (!hooks::AgentHooks::uninstallAll("", true)) return kExitError;
     }
     return kExitOk;
 }

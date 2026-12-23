@@ -127,3 +127,61 @@ TEST(DoctorCli, WarnsWhenCodexGhostHooksNeedTrustRefresh) {
     EXPECT_NE(out.find("Ghost hooks changed after Codex last saved trusted hook state"), std::string::npos) << out;
     EXPECT_NE(out.find("/hooks"), std::string::npos) << out;
 }
+
+TEST(DoctorCli, DetectsIncompleteAgentHooksAndPartialNotesConfiguration) {
+    DoctorRepo repo;
+    const auto home = fs::path(repo.path) / "home";
+    writeTextDoctor(home / ".codex/config.toml", "[features]\nhooks = true\n");
+    writeTextDoctor(home / ".codex/hooks.json", R"({"hooks":{"PreToolUse":[{"hooks":[
+        {"type":"command","command":"ghost pre --agent codex --hook-json"}
+    ]}]}})");
+    writeTextDoctor(fs::path(repo.path) / ".git/hooks/post-commit", "#!/bin/sh\necho custom\n");
+    runCaptureDoctor("git config --add remote.origin.push refs/notes/ghost-verified", repo.path);
+    int rc = 0;
+    const auto out = runCaptureDoctor(envHomePrefixDoctor(home) + "\"" + ghostBinDoctor() +
+                                      "\" doctor --verbose", repo.path, &rc);
+    EXPECT_NE(rc, 0);
+    EXPECT_NE(out.find("Ghost capture hooks missing or incomplete"), std::string::npos) << out;
+    EXPECT_NE(out.find("ghost install-hooks --agent codex"), std::string::npos) << out;
+    EXPECT_EQ(out.find("Codex hook trust"), std::string::npos) << out;
+    EXPECT_NE(out.find("to configure notes push"), std::string::npos) << out;
+}
+
+TEST(DoctorCli, DisabledCodexHooksAreReportedSeparately) {
+    DoctorRepo repo;
+    const auto home = fs::path(repo.path) / "home";
+    writeTextDoctor(home / ".codex/config.toml", "[features]\nhooks = false\n");
+    int rc = 0;
+    const auto out = runCaptureDoctor(envHomePrefixDoctor(home) + "\"" + ghostBinDoctor() +
+                                      "\" doctor", repo.path, &rc);
+    EXPECT_NE(rc, 0);
+    EXPECT_NE(out.find("Codex hooks disabled"), std::string::npos) << out;
+    EXPECT_NE(out.find("~/.codex/config.toml"), std::string::npos) << out;
+    EXPECT_EQ(out.find("ghost install-hooks --agent codex"), std::string::npos) << out;
+}
+
+TEST(DoctorCli, TrustStateMustBelongToGhostHandlers) {
+    DoctorRepo repo;
+    const auto home = fs::path(repo.path) / "home";
+    const auto dir = home / ".codex";
+    writeTextDoctor(dir / "hooks.json", R"({"hooks":{
+        "PreToolUse":[{"matcher":".*","hooks":[
+            {"type":"command","command":"echo original"},
+            {"type":"command","command":"\"ghost\" pre --agent codex --hook-json"}]}],
+        "PostToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"echo original"}]},
+            {"matcher":".*","hooks":[{"type":"command","command":"\"ghost\" post --agent codex --hook-json"}]}]
+    }})");
+    writeTextDoctor(dir / "config.toml",
+        "[hooks.state.'codex:pre_tool_use:0:0']\ntrusted_hash = \"another\"\n"
+        "[hooks.state.'codex:post_tool_use:0:0']\ntrusted_hash = \"another\"\n");
+    const auto command = envHomePrefixDoctor(home) + "\"" + ghostBinDoctor() + "\" doctor --verbose";
+    auto out = runCaptureDoctor(command, repo.path);
+    EXPECT_NE(out.find("Codex hook trust is unconfirmed"), std::string::npos) << out;
+    EXPECT_NE(out.find("/hooks"), std::string::npos) << out;
+    writeTextDoctor(dir / "config.toml",
+        "[hooks.state.'codex:pre_tool_use:0:1']\ntrusted_hash = \"saved\"\n"
+        "[hooks.state.\"codex:post_tool_use:1:0\"]\ntrusted_hash = \"saved\"\n");
+    out = runCaptureDoctor(command, repo.path);
+    EXPECT_NE(out.find("Saved trust entries found for Ghost hooks"), std::string::npos) << out;
+    EXPECT_EQ(out.find("Codex hook trust is unconfirmed"), std::string::npos) << out;
+}

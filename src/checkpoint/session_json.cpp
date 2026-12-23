@@ -31,6 +31,7 @@ int lineCount(const std::vector<SessionEntry>& entries) {
 std::string SessionJson::write(const CapturedSession& session) {
     Json json;
     json["session_id"] = session.session_id;
+    if (!session.edit_hash.empty()) json["edit_hash"] = session.edit_hash;
     json["agent"] = session.agent;
     json["model"] = session.model;
     json["author"] = session.author;
@@ -45,7 +46,7 @@ std::string SessionJson::write(const CapturedSession& session) {
         item["ranges"] = entry.ranges;
         json["entries"].push_back(item);
     }
-  return json.dump(2);
+    return json.dump(2);
 }
 
 std::optional<CapturedSession> SessionJson::parse(const std::string& jsonText) {
@@ -60,6 +61,7 @@ std::optional<CapturedSession> SessionJson::parse(const std::string& jsonText) {
 
     CapturedSession session;
     session.session_id = json.value("session_id", "");
+    session.edit_hash = json.value("edit_hash", "");
     session.agent = json.value("agent", "");
     session.model = json.value("model", "");
     session.author = json.value("author", "");
@@ -129,6 +131,7 @@ std::string SessionJson::fingerprint(const CapturedSession& session, const std::
     std::sort(entries.begin(), entries.end());
 
     std::ostringstream out;
+    if (!session.edit_hash.empty()) out << session.edit_hash << "|";
     out << session.agent << "|"
         << session.model << "|"
         << session.author << "|"

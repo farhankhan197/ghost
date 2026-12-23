@@ -4,6 +4,7 @@
 #include "util/files.hpp"
 #include <fstream>
 #include <sstream>
+#include <set>
 #include <filesystem>
 #include <iostream>
 #include <vector>
@@ -322,7 +323,7 @@ int Installer::installBin() {
     // Remove the legacy second binary if a previous install left it behind.
     // Capture is now `ghost pre` / `ghost post` in the single binary.
     std::error_code rmEc;
-    fs::remove(fs::path(binDir) / legacyCheckpointName, rmEc);
+    if (ok) fs::remove(fs::path(binDir) / legacyCheckpointName, rmEc);
 
     if (ok) {
         syncExistingNpmWrapperBinaries(ghostSrc, ghostName);
@@ -331,60 +332,115 @@ int Installer::installBin() {
     return ok ? 0 : 1;
 }
 
-int Installer::installRepo(const std::string& repoRoot) {
-    fs::path root(repoRoot);
+namespace {
+struct RepoHook {
+    const char* name;
+    const char* script;
+};
 
-    std::cout << "Installing Ghost in " << repoRoot << "\n";
+const RepoHook repoHooks[] = {
+    {"post-commit", POST_COMMIT_HOOK}, {"pre-push", PRE_PUSH_HOOK},
+    {"post-rewrite", POST_REWRITE_HOOK}, {"post-merge", POST_MERGE_HOOK},
+    {"post-checkout", POST_CHECKOUT_HOOK}, {"pre-merge-commit", PRE_MERGE_COMMIT_HOOK}
+};
 
+bool matchesHook(const fs::path& path, const RepoHook& hook) {
     std::error_code ec;
+    if (!fs::is_regular_file(fs::symlink_status(path, ec)) || ec) return false;
+    return util::Files::readText(path) == hook.script;
+}
 
-    std::string hooksDir = (root / ".git" / "hooks").string();
-    fs::create_directories(hooksDir, ec);
-    std::string hookPath = hooksDir + "/post-commit";
-    if (util::Files::writeText(hookPath, POST_COMMIT_HOOK)) {
-        (void)util::Files::makeExecutable(hookPath);
-        std::cout << "  Created .git/hooks/post-commit\n";
-    } else {
-        std::cerr << "  Failed to create post-commit hook\n";
-        return 1;
+const char* noteRefs[] = {"refs/notes/ghost", "refs/notes/ghost-verified", "refs/notes/ghost-signatures"};
+
+bool ensureNoteRefs(const std::string& root, bool install) {
+    auto config = git::Command::run(root, {"config", "--get-all", "remote.origin.push"});
+    if (!config.ok() && config.exitCode != 1) return false;
+    std::istringstream lines(config.stdoutText);
+    std::set<std::string> refs;
+    std::string line;
+    bool hasBranch = false;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty() && line.front() == '+') line.erase(0, 1);
+        if (line.empty()) continue;
+        if (line.rfind("refs/notes/", 0) != 0) hasBranch = true;
+        const auto colon = line.find(':');
+        if (colon == std::string::npos || line.substr(0, colon) == line.substr(colon + 1))
+            refs.insert(line.substr(0, colon));
     }
+    auto add = [&](const std::string& ref) {
+        return install && git::Command::run(root, {"config", "--add", "remote.origin.push", ref}).ok();
+    };
+    // Adding only note refspecs suppresses the normal branch push.
+    if (!hasBranch && !add("HEAD")) return false;
+    for (const auto* ref : noteRefs)
+        if (!refs.count(ref) && !add(ref)) return false;
+    return true;
+}
+}
 
-    std::string prePushPath = hooksDir + "/pre-push";
-    if (util::Files::writeText(prePushPath, PRE_PUSH_HOOK)) {
-        (void)util::Files::makeExecutable(prePushPath);
-        std::cout << "  Created .git/hooks/pre-push\n";
-    } else {
-        std::cerr << "  Failed to create pre-push hook\n";
-        return 1;
+bool Installer::hasNotesRefs(const std::string& root) { return ensureNoteRefs(root, false); }
+bool Installer::configureNotesRefs(const std::string& root) { return ensureNoteRefs(root, true); }
+
+bool Installer::hasRepoHook(const std::string& root, const std::string& name) {
+    const auto path = fs::path(root) / ".git" / "hooks" / name;
+    for (const auto& hook : repoHooks) {
+        if (name != hook.name || !matchesHook(path, hook)) continue;
+#ifndef _WIN32
+        return access(path.c_str(), X_OK) == 0;
+#else
+        return true;
+#endif
     }
+    return false;
+}
 
-    // New hooks for history rewriting preservation
-    auto installHook = [&](const std::string& name, const char* content) {
-        std::string path = hooksDir + "/" + name;
-        if (util::Files::writeText(path, content)) {
-            (void)util::Files::makeExecutable(path);
-            std::cout << "  Created .git/hooks/" << name << "\n";
-            return true;
-        } else {
-            std::cerr << "  Failed to create .git/hooks/" << name << "\n";
+bool Installer::canInstallRepo(const std::string& repoRoot) {
+    fs::path root(repoRoot);
+    const auto hooksDir = root / ".git" / "hooks";
+    std::error_code ec;
+    auto custom = git::Command::run(repoRoot, {"config", "--get", "core.hooksPath"});
+    if (custom.exitCode != 1) {
+        std::cerr << "Custom core.hooksPath configured. Integrate Ghost with your existing Git hooks first.\n";
+        return false;
+    }
+    if (!fs::is_directory(root / ".git", ec) || fs::is_symlink(hooksDir, ec)) {
+        std::cerr << "Expected a repository with a local .git/hooks directory.\n";
+        return false;
+    }
+    // Check the entire set before writing. Never overwrite a user's hook.
+    for (const auto& hook : repoHooks) {
+        auto path = hooksDir / hook.name;
+        if (fs::symlink_status(path, ec).type() != fs::file_type::not_found && !matchesHook(path, hook)) {
+            std::cerr << "Existing custom hook preserved: " << path.string()
+                      << ". Resolve this conflict before installing Ghost.\n";
             return false;
         }
-    };
+    }
+    return true;
+}
 
-    installHook("post-rewrite", POST_REWRITE_HOOK);
-    installHook("post-merge", POST_MERGE_HOOK);
-    installHook("post-checkout", POST_CHECKOUT_HOOK);
-    installHook("pre-merge-commit", PRE_MERGE_COMMIT_HOOK);
-
-    std::string existing = git::Command::capture(repoRoot, {"config", "--get-all", "remote.origin.push"}, "", true);
-    auto addOnce = [&](const std::string& ref) {
-        if (existing.find(ref) == std::string::npos) {
-            git::Command::capture(repoRoot, {"config", "--add", "remote.origin.push", ref}, "", true);
+int Installer::installRepo(const std::string& repoRoot) {
+    if (!canInstallRepo(repoRoot)) return 1;
+    fs::path root(repoRoot);
+    std::cout << "Installing Ghost in " << repoRoot << "\n";
+    const auto hooksDir = root / ".git" / "hooks";
+    std::error_code ec;
+    fs::create_directories(hooksDir, ec);
+    if (ec) return 1;
+    for (const auto& hook : repoHooks) {
+        auto path = hooksDir / hook.name;
+        if (!util::Files::writeTextIfMissing(path, hook.script, false) ||
+            !util::Files::makeExecutable(path) || !matchesHook(path, hook)) {
+            std::cerr << "Failed to install " << hook.name << " hook\n";
+            return 1;
         }
-    };
-    addOnce("refs/notes/ghost");
-    addOnce("refs/notes/ghost-verified");
-    addOnce("refs/notes/ghost-signatures");
+        std::cout << "  Configured .git/hooks/" << hook.name << "\n";
+    }
+    if (!configureNotesRefs(repoRoot)) {
+        std::cerr << "Could not configure Ghost notes push refs\n";
+        return 1;
+    }
     std::cout << "  Configured notes push\n";
 
     // Bootstrap step: detect unpushed commits without ghost notes
@@ -452,6 +508,7 @@ int Installer::installRepo(const std::string& repoRoot) {
 }
 
 int Installer::installGlobal() {
+    if (installBin() != 0) return 1;
     bool ok = true;
     for (const auto& agent : AgentHooks::defaultCaptureAgents()) {
         if (!AgentHooks::installForAgent("", agent, true)) {
@@ -477,27 +534,15 @@ int Installer::uninstallRepo(const std::string& repoRoot) {
     }
     fs::remove((root / ".opencode" / "plugin"), ec);
 
-    std::string hookPath = (root / ".git" / "hooks" / "post-commit").string();
-    if (fs::remove(hookPath, ec)) {
-        std::cout << "  Removed .git/hooks/post-commit\n";
-    }
-
-    std::string prePushPath = (root / ".git" / "hooks" / "pre-push").string();
-    if (fs::remove(prePushPath, ec)) {
-        std::cout << "  Removed .git/hooks/pre-push\n";
-    }
-
-    // Remove new history-rewriting hooks
-    auto removeHook = [&](const std::string& name) {
-        std::string path = (root / ".git" / "hooks" / name).string();
-        if (fs::remove(path, ec)) {
-            std::cout << "  Removed .git/hooks/" << name << "\n";
+    for (const auto& hook : repoHooks) {
+        auto path = root / ".git" / "hooks" / hook.name;
+        if (!matchesHook(path, hook)) continue;
+        if (!fs::remove(path, ec) && ec) {
+            std::cerr << "Could not remove " << path.string() << "\n";
+            return 1;
         }
-    };
-    removeHook("post-rewrite");
-    removeHook("post-merge");
-    removeHook("post-checkout");
-    removeHook("pre-merge-commit");
+        std::cout << "  Removed .git/hooks/" << hook.name << "\n";
+    }
 
     std::cout << "Done. Ghost uninstalled from this repo.\n";
     return 0;
@@ -510,7 +555,7 @@ int Installer::uninstallGlobal() {
             ok = false;
         }
     }
-    std::cout << "Done. Ghost global agent hooks removed.\n";
+    if (ok) std::cout << "Done. Ghost global agent hooks removed.\n";
     return ok ? 0 : 1;
 }
 

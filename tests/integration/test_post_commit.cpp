@@ -122,6 +122,30 @@ public:
 // Placeholder for post-commit integration tests
 // Will test: session JSON → ghost note creation → cleanup
 
+TEST(PostCommitIntegration, KeepsOtherRecoveryNotesAndOpenCheckpoints) {
+    TempGitRepo repo;
+    repo.writeFile("now.txt", "one\n");
+    repo.addAndCommit("one file");
+    fs::create_directories(fs::path(repo.path) / ".git/ghost");
+    auto* db = ghost::persist::getRepoDb(repo.path);
+    ASSERT_NE(db, nullptr);
+    ASSERT_TRUE(db->saveRecoverySession("partial", "now.txt\n  a 1\nlater.txt\n  b 1\n---\n{}"));
+    ASSERT_TRUE(db->saveRecoverySession("other", "other.txt\n  c 1\n---\n{}"));
+    ghost::persist::Checkpoint checkpoint{};
+    checkpoint.agent = "codex";
+    ASSERT_GT(db->saveCheckpoint(checkpoint), 0);
+    auto result = ghost::test::run(repo.path, ghostBin(), {"post-commit"});
+    ASSERT_EQ(result.exitCode, 0) << ghost::test::output(result);
+    auto recovery = db->loadRecoverySessions();
+    ASSERT_EQ(recovery.size(), 1u);
+    EXPECT_EQ(recovery.front().first, "other");
+    auto pending = db->loadSessions(true);
+    ASSERT_EQ(pending.size(), 1u);
+    EXPECT_NE(pending.front().json_data.find("later.txt"), std::string::npos);
+    EXPECT_EQ(pending.front().json_data.find("now.txt"), std::string::npos);
+    EXPECT_EQ(db->loadCheckpoints().size(), 1u);
+}
+
 TEST(PostCommitIntegration, TempRepoSetup) {
     TempGitRepo repo;
     
@@ -131,6 +155,20 @@ TEST(PostCommitIntegration, TempRepoSetup) {
     // Verify repo is set up
     EXPECT_TRUE(fs::exists(repo.path + "/.git"));
     EXPECT_TRUE(fs::exists(repo.path + "/main.cpp"));
+}
+
+TEST(PostCommitIntegration, NoteVerificationDoesNotDependOnWorktreeLineEndings) {
+    TempGitRepo repo;
+    ASSERT_EQ(ghost::test::git(repo.path, {"config", "core.autocrlf", "false"}).exitCode, 0);
+    repo.writeFile("file.txt", "line\n");
+    repo.writeSession("sess_bytes", "file.txt", "1", 1);
+    repo.addAndCommit("captured line");
+    ASSERT_EQ(ghost::test::run(repo.path, ghostBin(), {"post-commit"}).exitCode, 0);
+    for (const auto* mode : {"false", "true"}) {
+        ASSERT_EQ(ghost::test::git(repo.path, {"config", "core.autocrlf", mode}).exitCode, 0);
+        auto result = ghost::test::run(repo.path, ghostBin(), {"notes", "verify", "HEAD"});
+        EXPECT_EQ(result.exitCode, 0) << ghost::test::output(result);
+    }
 }
 
 TEST(PostCommitIntegration, ClipsSessionRangesToCommittedAddedLines) {

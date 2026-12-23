@@ -33,7 +33,8 @@ bool Files::writeText(const std::filesystem::path& path, const std::string& cont
     std::ofstream file(path, std::ios::binary);
     if (!file.is_open()) return false;
     file << content;
-    return true;
+    file.close();
+    return !file.fail();
 }
 
 bool Files::writeTextIfMissing(const std::filesystem::path& path, const std::string& content, bool force) {

@@ -10,6 +10,7 @@
 #include "git/notes.hpp"
 #include "git/path.hpp"
 #include "git/ref.hpp"
+#include "hooks/installer.hpp"
 #include "git/repo.hpp"
 #include "note/reader.hpp"
 #include "output/layout.hpp"
@@ -22,7 +23,7 @@
 #include <ctime>
 #include <filesystem>
 #include <iostream>
-#include <map>
+#include <sstream>
 #include <set>
 #include <string>
 #include <vector>
@@ -69,15 +70,19 @@ int status(int argc, char* argv[], bool verbose) {
 
     auto cfg = config::GhostConfigReader::load(repoRoot);
 
-    bool postCommit = util::Files::exists(repoRoot + "/.git/hooks/post-commit");
-    bool prePush = util::Files::exists(repoRoot + "/.git/hooks/pre-push");
-    std::string notesPush = git::Command::capture(repoRoot, {"config", "--get-all", "remote.origin.push"});
-    bool notesConfigured = notesPush.find("refs/notes/ghost") != std::string::npos;
-    bool localReady = postCommit && prePush && notesConfigured;
+    bool postCommit = hooks::Installer::hasRepoHook(repoRoot, "post-commit");
+    bool prePush = hooks::Installer::hasRepoHook(repoRoot, "pre-push");
+    bool notesConfigured = hooks::Installer::hasNotesRefs(repoRoot);
+    bool defaultPath = git::Command::run(repoRoot, {"config", "--get", "core.hooksPath"}).exitCode == 1;
+    bool localReady = defaultPath && postCommit && prePush && notesConfigured;
 
     auto stagedFiles = git::Diff::getChangedFiles("--cached");
     auto unstagedFiles = git::Diff::getChangedFiles("");
-    std::vector<persist::Session> sessions = SessionSummary::loadPending(repoRoot);
+    std::vector<persist::Session> sessions;
+    if (!SessionSummary::loadPending(repoRoot, sessions)) {
+        std::cerr << Style::error("Cannot read pending attribution from .git/ghost/ghost.db") << "\n";
+        return kExitError;
+    }
     std::sort(sessions.begin(), sessions.end(),
         [](const auto& a, const auto& b) { return a.ts_start > b.ts_start; });
 
@@ -94,7 +99,8 @@ int status(int argc, char* argv[], bool verbose) {
               << Style::muted(mode + " · " + required + " · " + std::to_string(cfg.threshold) + "% " + cfg.on_exceed)
               << "\n";
     if (!localReady) {
-        std::string action = (!postCommit || !prePush)
+        std::string action = !defaultPath ? "review core.hooksPath and integrate Ghost with the active hooks" :
+            (!postCommit || !prePush)
             ? "run ghost init --contributor"
             : "configure Ghost note push refs";
         std::cout << "  " << Style::dim("action ") << Style::warning(action) << "\n";
@@ -263,18 +269,14 @@ int check(int argc, char* argv[], bool verbose) {
         return kExitOk;
     }
 
-    std::vector<persist::Session> uncommittedSessions = SessionSummary::loadPending(repoRoot);
+    std::vector<persist::Session> uncommittedSessions;
+    if (!SessionSummary::loadPending(repoRoot, uncommittedSessions)) {
+        std::cerr << Style::error("Cannot read pending attribution from .git/ghost/ghost.db") << "\n";
+        return kExitError;
+    }
     std::sort(uncommittedSessions.begin(), uncommittedSessions.end(),
         [](const auto& a, const auto& b) { return a.ts_start > b.ts_start; });
 
-    std::string headSha = git::Repo::getHead();
-    std::map<std::string, note::NoteReader::Result> ghostNotes;
-    if (!headSha.empty()) {
-        std::string rawNote = git::Notes::show(repoRoot, "refs/notes/ghost", headSha);
-        if (!rawNote.empty()) {
-            ghostNotes[headSha] = note::NoteReader::parse(rawNote);
-        }
-    }
 
     int totalAdditions = 0;
     int predictedAiAdditions = 0;
@@ -302,9 +304,8 @@ int check(int argc, char* argv[], bool verbose) {
         for (const auto& session : uncommittedSessions) {
             auto ranges = SessionSummary::rangesForFile(session.json_data, df.path, repoRoot);
             if (ranges.empty()) continue;
-            if (stagedRangeIt != stagedRanges.added.end()) {
-                ranges = ranges.intersect(stagedRangeIt->second);
-            }
+            if (stagedRangeIt == stagedRanges.added.end()) continue;
+            ranges = ranges.intersect(stagedRangeIt->second);
             if (ranges.empty()) continue;
             sessionAttributedRanges = sessionAttributedRanges.unite(ranges);
             if (firstMatchingSession == nullptr) {
@@ -317,29 +318,9 @@ int check(int argc, char* argv[], bool verbose) {
             pred.reason = "captured by " + firstMatchingSession->agent + "/" + firstMatchingSession->model;
             pred.basis = "uncommitted_session";
         } else {
-            if (ghostNotes.count(headSha)) {
-                const auto& noteResult = ghostNotes[headSha];
-                bool hasAiHistory = false;
-                for (const auto& entry : noteResult.entries) {
-                    if (entry.file_path == df.path) {
-                        hasAiHistory = true;
-                        break;
-                    }
-                }
-                if (hasAiHistory) {
-                    pred.predictedAiAdditions = df.additions;
-                    pred.reason = "continues existing AI-attributed file";
-                    pred.basis = "head_note_history";
-                } else {
-                    pred.predictedAiAdditions = 0;
-                    pred.reason = "no captured AI attribution";
-                    pred.basis = "none";
-                }
-            } else {
-                pred.predictedAiAdditions = 0;
-                pred.reason = "no captured AI attribution";
-                pred.basis = "none";
-            }
+            pred.predictedAiAdditions = 0;
+            pred.reason = "no captured AI attribution";
+            pred.basis = "none";
         }
         predictedAiAdditions += pred.predictedAiAdditions;
         predictions.push_back(pred);
@@ -349,7 +330,7 @@ int check(int argc, char* argv[], bool verbose) {
 
     bool wouldPass = true;
     std::string statusMsg = "WOULD PASS";
-    if (cfg.threshold > 0 && aiPercent > cfg.threshold) {
+    if (aiPercent > cfg.threshold) {
         if (cfg.on_exceed == "block") {
             wouldPass = false;
             statusMsg = "WOULD FAIL (exceeds threshold)";
@@ -361,7 +342,7 @@ int check(int argc, char* argv[], bool verbose) {
     if (jsonOutput) {
         std::cout << "{\n";
         std::cout << "  \"scope\": \"staged_changes\",\n";
-        std::cout << "  \"basis\": \"uncommitted_sessions_then_head_notes\",\n";
+        std::cout << "  \"basis\": \"uncommitted_sessions\",\n";
         std::cout << "  \"staged_files\": " << stagedFiles.size() << ",\n";
         std::cout << "  \"ignored_staged_files\": " << ignoredStagedFiles << ",\n";
         std::cout << "  \"uncommitted_sessions\": " << uncommittedSessions.size() << ",\n";
@@ -387,10 +368,13 @@ int check(int argc, char* argv[], bool verbose) {
         std::cout << "}\n";
     } else {
         std::cout << Style::header("check");
-        std::string verdict = wouldPass ? Style::success(statusMsg) : Style::error(statusMsg);
+        std::string verdict = !wouldPass ? Style::error(statusMsg)
+            : aiPercent > cfg.threshold && cfg.on_exceed == "warn" ? Style::warning(statusMsg) : Style::success(statusMsg);
+        std::ostringstream percentage;
+        percentage << aiPercent << "% AI";
         std::cout << "  " << verdict
                   << Style::dim("  ")
-                  << Style::violet(std::to_string(static_cast<int>(aiPercent)) + "% AI")
+                  << Style::violet(percentage.str())
                   << Style::dim("  ")
                   << Style::glow(std::to_string(predictedAiAdditions) + " / " + std::to_string(totalAdditions) + " staged additions")
                   << Style::dim("  threshold ")
@@ -426,7 +410,7 @@ int check(int argc, char* argv[], bool verbose) {
         }
 
         std::cout << "\n";
-        std::cout << "  " << Style::dim("commit, then run ghost audit for durable attribution") << "\n\n";
+        std::cout << "  " << Style::dim(wouldPass ? "commit, then run ghost audit for durable attribution" : "review git diff --cached and rerun ghost check before committing") << "\n\n";
     }
 
     return wouldPass ? kExitOk : kExitBlocked;

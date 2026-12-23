@@ -252,16 +252,19 @@ int verifyPr(int argc, char* argv[], bool verbose) {
         return kExitError;
     }
 
-    bool attemptedFetch = false;
-    if (!noFetch) {
-        auto remoteUrl = git::Command::run(repoRoot, {"remote", "get-url", remote}, "", true);
-        bool fetchAvailable = remoteUrl.ok() && !remoteUrl.stdoutText.empty();
-        if (fetchAvailable) {
-            attemptedFetch = true;
-            git::Command::run(repoRoot, {"fetch", remote, "refs/notes/ghost:refs/notes/ghost"}, "", true);
-            git::Command::run(repoRoot, {"fetch", remote, "refs/notes/ghost-verified:refs/notes/ghost-verified"}, "", true);
-            git::Command::run(repoRoot, {"fetch", remote, "refs/notes/ghost-signatures:refs/notes/ghost-signatures"}, "", true);
-            git::Command::run(repoRoot, {"fetch", remote, "refs/notes/ai:refs/notes/ai"}, "", true);
+    std::string fetchStatus = output::Ux::trustSummary(false, noFetch, remote);
+    if (!noFetch && git::Command::run(repoRoot, {"remote", "get-url", remote}, "", true).ok()) {
+        int fetched = 0;
+        for (const std::string name : {"ghost", "ghost-verified", "ghost-signatures", "ai"}) {
+            const auto ref = "refs/notes/" + name;
+            if (git::Command::run(repoRoot, {"fetch", remote, ref + ":" + ref}, "", true).ok()) {
+                if (name != "ai") ++fetched;
+            }
+        }
+        if (fetched == 3) fetchStatus = output::Ux::trustSummary(true, false, remote);
+        else {
+            fetchStatus = std::to_string(fetched) + "/3 Ghost note refs fetched from " + remote;
+            std::cerr << output::Style::warning(fetchStatus + ". Verification uses available local notes.") << "\n";
         }
     }
 
@@ -318,7 +321,7 @@ int verifyPr(int argc, char* argv[], bool verbose) {
     std::cout << "\n";
 
     std::cout << "  " << Style::bold(Style::violet("Trust")) << "\n";
-    std::cout << output::Layout::keyValue("notes", Style::muted(Ux::trustSummary(attemptedFetch, noFetch, remote)));
+    std::cout << output::Layout::keyValue("notes", Style::muted(fetchStatus));
     std::cout << "\n";
 
     if (report.policy.blocked) {

@@ -123,6 +123,46 @@ public:
     }
 };
 
+TEST(CheckCli, PastAiWorkDoesNotLabelNewHumanAdditions) {
+    CheckRepo repo;
+    repo.write("src/app.txt", "AI\n");
+    repo.writeSession("1");
+    repo.commit("captured work");
+    int rc = 0;
+    auto out = runCapture("\"" + ghostBin() + "\" post-commit", repo.path, &rc);
+    ASSERT_EQ(rc, 0) << out;
+    runCapture("git notes --ref=ghost show HEAD", repo.path, &rc);
+    ASSERT_EQ(rc, 0);
+    repo.write("src/app.txt", "AI\nhuman\n");
+    runCapture("git add src/app.txt", repo.path);
+    out = runCapture("\"" + ghostBin() + "\" check --json", repo.path, &rc);
+    EXPECT_EQ(rc, 0) << out;
+    EXPECT_NE(out.find("\"predicted_ai_additions\": 0"), std::string::npos) << out;
+}
+
+TEST(CheckCli, ZeroThresholdBlocksCapturedAdditions) {
+    CheckRepo repo;
+    repo.write("ghost.yml", "threshold: 0\non_exceed: block\n");
+    repo.write("src/app.txt", "AI\n");
+    repo.writeSession("1");
+    runCapture("git add src/app.txt", repo.path);
+    int rc = 0;
+    auto out = runCapture("\"" + ghostBin() + "\" check --json", repo.path, &rc);
+    EXPECT_EQ(rc, 2) << out;
+    EXPECT_NE(out.find("\"would_pass\": false"), std::string::npos) << out;
+}
+
+TEST(CheckCli, UnreadableDatabaseDoesNotProducePassingVerdict) {
+    CheckRepo repo;
+    repo.write(".git/ghost/ghost.db", "invalid database contents");
+    repo.write("src/app.txt", "one\n");
+    runCapture("git add src/app.txt", repo.path);
+    int rc = 0;
+    auto out = runCapture("\"" + ghostBin() + "\" check --json", repo.path, &rc);
+    EXPECT_EQ(rc, 1) << out;
+    EXPECT_NE(out.find("Cannot read pending attribution"), std::string::npos) << out;
+}
+
 TEST(CheckCli, PredictsOnlyOverlappingStagedSessionRanges) {
     CheckRepo repo;
     repo.write("src/app.txt", "one\ntwo\nthree\n");

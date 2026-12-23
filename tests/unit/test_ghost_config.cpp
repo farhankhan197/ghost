@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <cstdio>
+#include <random>
 
 namespace fs = std::filesystem;
 using ghost::config::GhostConfigReader;
@@ -13,15 +14,15 @@ public:
     std::string path;
     
     TempDir() {
-        auto tmp = fs::temp_directory_path() / "ghost-config-test-XXXXXX";
-        path = tmp.string();
-        fs::create_directories(path);
+        std::random_device random;
+        do {
+            path = (fs::temp_directory_path() / ("ghost-config-test-" + std::to_string(random()))).string();
+        } while (!fs::create_directory(path));
     }
     
     ~TempDir() {
-        if (fs::exists(path)) {
-            fs::remove_all(path);
-        }
+        std::error_code ec;
+        fs::remove_all(path, ec);
     }
 };
 
@@ -119,6 +120,27 @@ TEST(GhostConfig, IgnorePaths) {
     EXPECT_EQ(cfg.ignore.size(), 2);
     EXPECT_EQ(cfg.ignore[0], "*.lock");
     EXPECT_EQ(cfg.ignore[1], "vendor/");
+}
+
+TEST(GhostConfig, QuotedListEntriesLoseTheirQuotes) {
+    TempDir tmp;
+    std::string configPath = tmp.path + "/ghost.yml";
+    std::ofstream f(configPath);
+    f << "version: 1\n";
+    f << "ignore:\n";
+    f << "  - \"gen.txt\"\n";
+    f << "  - 'vendor/'\n";
+    f << "owners:\n";
+    f << "  - \"owner@example.com\"\n";
+    f.close();
+
+    auto cfg = GhostConfigReader::load(tmp.path);
+
+    ASSERT_EQ(cfg.ignore.size(), 2);
+    EXPECT_EQ(cfg.ignore[0], "gen.txt");
+    EXPECT_EQ(cfg.ignore[1], "vendor/");
+    ASSERT_EQ(cfg.owners.size(), 1);
+    EXPECT_EQ(cfg.owners[0], "owner@example.com");
 }
 
 TEST(GhostConfig, InvalidThreshold) {

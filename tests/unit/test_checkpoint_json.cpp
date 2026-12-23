@@ -3,6 +3,18 @@
 #include "checkpoint/hook_event.hpp"
 #include "checkpoint/session_json.hpp"
 
+TEST(HookEvent, ReadsCodexPatchHeadersWithoutTreatingContentAsPaths) {
+    auto event = ghost::checkpoint::HookEvent::parse(R"JSON({
+        "tool_name":"apply_patch",
+        "tool_input":{"command":"*** Begin Patch\r\n*** Update File: project/a b.cpp\r\n*** Move to: project/new.cpp\r\n@@\r\n+*** Add File: fake.txt\r\n*** Delete File: project/obsolete.cpp\r\n*** End Patch\r\n"}
+    })JSON");
+    EXPECT_EQ(event.patch_paths, (std::vector<std::string>{
+        "project/a b.cpp", "project/new.cpp", "project/obsolete.cpp"}));
+    auto bad = ghost::checkpoint::HookEvent::parse(R"JSON({"tool_name":"apply_patch",
+        "tool_input":{"command":"*** Begin Patch\n*** Add File: file.txt"}})JSON");
+    EXPECT_FALSE(bad.valid_json);
+}
+
 TEST(HookEvent, ParsesCodexStylePayload) {
     std::string payload = R"JSON({
       "cwd": "C:/repo",

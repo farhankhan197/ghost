@@ -2,6 +2,8 @@
 #include <sqlite3.h>
 #include <sstream>
 #include <map>
+#include <thread>
+#include <chrono>
 
 namespace ghost {
 namespace persist {
@@ -80,7 +82,32 @@ Database::Database(const std::string& dbPath) : db_(nullptr) {
         }
         return;
     }
-    initSchema();
+    // Contention handling must be installed before anything else: concurrent
+    // hook processes race on first-time schema creation, and a statement
+    // that fails partway through initSchema would otherwise leave this
+    // connection with no busy timeout at all.
+    // WAL setup can report BUSY immediately even with a busy handler.
+    // Bound the entire retry window and never retry a corrupt database.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do {
+        if (sqlite3_busy_timeout(db_, 250) != SQLITE_OK) {
+            lastError_ = sqlite3_errmsg(db_);
+            break;
+        }
+        if (initSchema()) {
+            if (sqlite3_busy_timeout(db_, 5000) == SQLITE_OK) {
+                lastError_.clear();
+                return;
+            }
+            lastError_ = sqlite3_errmsg(db_);
+            break;
+        }
+        const int error = sqlite3_errcode(db_);
+        if (error != SQLITE_BUSY && error != SQLITE_LOCKED) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    } while (std::chrono::steady_clock::now() < deadline);
+    sqlite3_close(db_);
+    db_ = nullptr;
 }
 
 Database::~Database() {
@@ -210,16 +237,23 @@ int Database::saveCheckpoint(const Checkpoint& cp) {
 
 std::vector<Checkpoint> Database::loadCheckpoints(bool unprocessedOnly) {
     std::vector<Checkpoint> result;
-    if (!db_) return result;
+    loadCheckpointsChecked(result, unprocessedOnly);
+    return result;
+}
+
+bool Database::loadCheckpointsChecked(std::vector<Checkpoint>& result, bool unprocessedOnly) {
+    result.clear();
+    if (!db_) return false;
 
     std::string sql = "SELECT id, agent, model, target_file, snapshot_path, ts_start, processed FROM checkpoints";
     if (unprocessedOnly) sql += " WHERE processed = 0";
-    sql += " ORDER BY ts_start ASC;";
+    sql += " ORDER BY ts_start ASC, id ASC;";
 
     Statement stmt(db_, sql, lastError_);
-    if (!stmt.ok()) return result;
+    if (!stmt.ok()) return false;
 
-    while (stmt.step() == SQLITE_ROW) {
+    int rc;
+    while ((rc = stmt.step()) == SQLITE_ROW) {
         Checkpoint cp;
         cp.id = stmt.columnInt(0);
         cp.agent = stmt.columnText(1);
@@ -230,20 +264,30 @@ std::vector<Checkpoint> Database::loadCheckpoints(bool unprocessedOnly) {
         cp.processed = stmt.columnInt(6) != 0;
         result.push_back(cp);
     }
-    return result;
+    if (rc == SQLITE_DONE) return true;
+    lastError_ = sqlite3_errmsg(db_);
+    result.clear();
+    return false;
 }
 
 bool Database::markCheckpointProcessed(int id) {
     if (!db_) return false;
-    const char* sql = "UPDATE checkpoints SET processed = 1 WHERE id = ?;";
+    const char* sql = "UPDATE checkpoints SET processed = 1 WHERE id = ? AND processed = 0;";
     Statement stmt(db_, sql, lastError_);
     if (!stmt.ok()) return false;
     stmt.bindInt(1, id);
-    return stmt.done();
+    if (!stmt.done()) return false;
+    if (sqlite3_changes(db_) == 1) return true;
+    lastError_ = "Checkpoint missing or already processed";
+    return false;
 }
 
 bool Database::clearCheckpoints() {
     return execute("DELETE FROM checkpoints;");
+}
+
+bool Database::pruneProcessedCheckpoints() {
+    return execute("DELETE FROM checkpoints WHERE processed = 1;");
 }
 
 // --- Sessions ---
@@ -271,16 +315,23 @@ int Database::saveSession(const Session& sess) {
 
 std::vector<Session> Database::loadSessions(bool uncommittedOnly) {
     std::vector<Session> result;
-    if (!db_) return result;
+    loadSessionsChecked(result, uncommittedOnly);
+    return result;
+}
+
+bool Database::loadSessionsChecked(std::vector<Session>& result, bool uncommittedOnly) {
+    result.clear();
+    if (!db_) return false;
 
     std::string sql = "SELECT id, session_id, agent, model, author, ts_start, ts_end, additions, deletions, json_data, committed FROM sessions";
     if (uncommittedOnly) sql += " WHERE committed = 0";
-    sql += " ORDER BY ts_start ASC;";
+    sql += " ORDER BY ts_start ASC, id ASC;";
 
     Statement stmt(db_, sql, lastError_);
-    if (!stmt.ok()) return result;
+    if (!stmt.ok()) return false;
 
-    while (stmt.step() == SQLITE_ROW) {
+    int rc;
+    while ((rc = stmt.step()) == SQLITE_ROW) {
         Session s;
         s.id = stmt.columnInt(0);
         s.session_id = stmt.columnText(1);
@@ -295,7 +346,10 @@ std::vector<Session> Database::loadSessions(bool uncommittedOnly) {
         s.committed = stmt.columnInt(10) != 0;
         result.push_back(s);
     }
-    return result;
+    if (rc == SQLITE_DONE) return true;
+    lastError_ = sqlite3_errmsg(db_);
+    result.clear();
+    return false;
 }
 
 bool Database::markSessionCommitted(int id) {
@@ -486,8 +540,47 @@ std::vector<std::pair<std::string, std::string>> Database::loadRecoverySessions(
     return result;
 }
 
+bool Database::deleteRecoverySession(const std::string& sessionId) {
+    if (!db_) return false;
+    Statement stmt(db_, "DELETE FROM recovery_sessions WHERE session_id = ?;", lastError_);
+    if (!stmt.ok()) return false;
+    stmt.bindText(1, sessionId);
+    return stmt.done();
+}
+
 bool Database::clearRecoverySessions() {
     return execute("DELETE FROM recovery_sessions;");
+}
+
+// --- Transactions ---
+
+bool Database::beginImmediate() {
+    return execute("BEGIN IMMEDIATE;");
+}
+
+bool Database::commit() {
+    return execute("COMMIT;");
+}
+
+bool Database::rollback() {
+    return execute("ROLLBACK;");
+}
+
+Database::Transaction::Transaction(Database& db) : db_(db), active_(db.beginImmediate()) {}
+
+Database::Transaction::~Transaction() {
+    if (active_) {
+        db_.rollback();
+    }
+}
+
+bool Database::Transaction::commit() {
+    if (!active_) return false;
+    if (db_.commit()) {
+        active_ = false;
+        return true;
+    }
+    return false;
 }
 
 // --- Global singleton ---

@@ -3,13 +3,32 @@
 #include <fstream>
 #include <cstdio>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <chrono>
+#include <vector>
 
 namespace fs = std::filesystem;
 
+static fs::path governanceHome(const std::string& cwd) {
+    return fs::path(cwd) / ".git" / "test-home";
+}
+
 static std::string runCapture(const std::string& cmd, const std::string& cwd, int* exitCode = nullptr) {
-    std::string fullCmd = "cd \"" + cwd + "\" && " + cmd + " 2>&1";
+    // Init writes user-wide hooks and binaries. Keep this fixture's profile
+    // outside the tracked tree and use it for Git's hook subprocesses too.
+    std::string profile;
+    if (cwd != "." && fs::is_directory(governanceHome(cwd))) {
+        const auto home = governanceHome(cwd).string();
+#ifdef _WIN32
+        profile = "set \"USERPROFILE=" + home + "\" && set \"HOME=" + home +
+            "\" && set \"APPDATA=" + home + "\\AppData\\Roaming\" && set \"NPM_CONFIG_PREFIX=" + home + "\\npm\" && ";
+#else
+        profile = "export USERPROFILE=\"" + home + "\" HOME=\"" + home +
+            "\" NPM_CONFIG_PREFIX=\"" + home + "/npm\" && ";
+#endif
+    }
+    std::string fullCmd = "cd \"" + cwd + "\" && " + profile + cmd + " 2>&1";
     FILE* pipe = popen(fullCmd.c_str(), "r");
     std::string result;
     if (pipe) {
@@ -70,6 +89,7 @@ public:
         path = (fs::temp_directory_path() / ("ghost-gov-test-" + suffix)).string();
         fs::create_directories(path);
         runCapture("git init", path);
+        fs::create_directories(governanceHome(path));
         runCapture("git config user.name \"Owner\"", path);
         runCapture("git config user.email \"owner@example.com\"", path);
     }
@@ -164,6 +184,73 @@ TEST(GovernanceCli, InitDryRunUsesChecklistLanguage) {
     EXPECT_NE(out.find("owner policy"), std::string::npos);
     EXPECT_NE(out.find("workflow/docs"), std::string::npos);
     EXPECT_FALSE(fs::exists(fs::path(repo.path) / "ghost.yml"));
+    EXPECT_TRUE(fs::is_empty(governanceHome(repo.path)));
+}
+
+TEST(GovernanceCli, GlobalDryRunDoesNotInstallBinariesOrAgents) {
+    GovernanceRepo repo;
+    for (const auto& options : {"--global --dry-run", "-g -n"}) {
+        int rc = 0;
+        auto out = runCapture("\"" + ghostBin() + "\" init " + options, repo.path, &rc);
+        EXPECT_EQ(rc, 0) << out;
+        EXPECT_NE(out.find("init dry run"), std::string::npos) << out;
+        EXPECT_NE(out.find("would install"), std::string::npos) << out;
+        EXPECT_NE(out.find("codex"), std::string::npos) << out;
+        EXPECT_TRUE(fs::is_empty(governanceHome(repo.path)));
+        EXPECT_FALSE(fs::exists(fs::path(repo.path) / "ghost.yml"));
+        EXPECT_FALSE(fs::exists(fs::path(repo.path) / ".git/hooks/post-commit"));
+    }
+}
+
+TEST(GovernanceCli, EmptyAgentSelectionIsRespectedForOwnersAndContributors) {
+    GovernanceRepo repo;
+    const auto home = governanceHome(repo.path);
+    repo.write(".git/test-home/.codex/hooks.json", "{}");
+    for (const auto& role : {"--owner", "--contributor"}) {
+        int rc = 0;
+        auto out = runCapture("\"" + ghostBin() + "\" init --no-agent-hooks " + role, repo.path, &rc);
+        EXPECT_EQ(rc, 0) << out;
+        EXPECT_NE(out.find("none selected"), std::string::npos) << out;
+        EXPECT_EQ(repo.read(".git/test-home/.codex/hooks.json"), "{}");
+        EXPECT_FALSE(fs::exists(home / ".claude"));
+        EXPECT_FALSE(fs::exists(home / ".cursor"));
+        EXPECT_TRUE(fs::exists(fs::path(repo.path) / ".git/hooks/post-commit"));
+    }
+}
+
+TEST(GovernanceCli, CustomHookConflictStopsInitBeforeWrites) {
+    GovernanceRepo repo;
+    repo.write(".git/hooks/post-rewrite", "#!/bin/sh\necho custom\n");
+    int rc = 0;
+    const auto out = runCapture("\"" + ghostBin() + "\" init --owner --force", repo.path, &rc);
+    EXPECT_NE(rc, 0) << out;
+    EXPECT_NE(out.find("SETUP INCOMPLETE"), std::string::npos) << out;
+    EXPECT_EQ(out.find("SETUP READY"), std::string::npos) << out;
+    EXPECT_EQ(repo.read(".git/hooks/post-rewrite"), "#!/bin/sh\necho custom\n");
+    EXPECT_TRUE(fs::is_empty(governanceHome(repo.path)));
+    EXPECT_FALSE(fs::exists(fs::path(repo.path) / "ghost.yml"));
+    EXPECT_FALSE(fs::exists(fs::path(repo.path) / ".git/hooks/post-commit"));
+}
+
+TEST(GovernanceCli, FailedBinaryInstallLeavesHooksAlone) {
+    GovernanceRepo repo;
+    repo.write(".git/test-home/.ghost", "file prevents directory creation");
+    int rc = 0;
+    auto out = runCapture("\"" + ghostBin() + "\" init --owner", repo.path, &rc);
+    EXPECT_NE(rc, 0) << out;
+    EXPECT_NE(out.find("SETUP INCOMPLETE"), std::string::npos) << out;
+    EXPECT_FALSE(fs::exists(fs::path(repo.path) / ".git/hooks/post-commit"));
+    EXPECT_FALSE(fs::exists(governanceHome(repo.path) / ".codex"));
+}
+
+TEST(GovernanceCli, HookFailureDoesNotReportReady) {
+    GovernanceRepo repo;
+    repo.write(".git/test-home/.codex", "file prevents directory creation");
+    int rc = 0;
+    auto out = runCapture("\"" + ghostBin() + "\" init --owner", repo.path, &rc);
+    EXPECT_NE(rc, 0) << out;
+    EXPECT_NE(out.find("SETUP INCOMPLETE"), std::string::npos) << out;
+    EXPECT_EQ(out.find("SETUP READY"), std::string::npos) << out;
 }
 
 TEST(GovernanceCli, ContributorInitWithoutPolicyShowsOwnerPolicyMissing) {
@@ -174,6 +261,7 @@ TEST(GovernanceCli, ContributorInitWithoutPolicyShowsOwnerPolicyMissing) {
     EXPECT_NE(rc, 0);
     EXPECT_NE(out.find("Owner policy missing"), std::string::npos);
     EXPECT_NE(out.find("Ask a maintainer to run ghost init --owner and commit ghost.yml"), std::string::npos);
+    EXPECT_TRUE(fs::is_empty(governanceHome(repo.path)));
 }
 
 TEST(GovernanceCli, OwnerReinitUpdatesVersionAndPreservesPolicyWithoutExplicitChange) {
